@@ -3252,12 +3252,16 @@ class Application(Gtk.Application):
         # Not happy with Python when it comes to closing threads, so here's a radical method to get what we want.
         os.system("kill -9 %s &" % os.getpid())
 
-    def on_action_button_clicked(self, button, task):
+    def on_action_button_clicked(self, button, task, deferred=False):
         if task.info_ready_status == task.STATUS_UNKNOWN:
             self.show_package(self.current_pkginfo, self.previous_page)
             return
 
-        if self.queue_task(task):
+        if deferred:
+            accepted = self.queue_apt_task(task, deferred=True)
+        else:
+            accepted = self.queue_task(task)
+        if accepted:
             self.current_task = None
             self.task_cancellable = None
             self.action_button.set_sensitive(False)
@@ -3303,12 +3307,10 @@ class Application(Gtk.Application):
 
         return self.operations.add([task.pkginfo], start)
 
-    def queue_apt_task(self, task):
-        """Use mintcommon for the preview and the queue's worker for execution."""
+    def queue_apt_task(self, task, deferred=False):
+        """Queue an explicit intent, resolving busy PackageKit previews at dispatch."""
         from gi.repository import PackageKitGlib as pk
         info = task.pkginfo
-        package = installer._apt.get_apt_cache()[info.name]
-        package_id = pk.Package.id_build(package.shortname, "", package.architecture(), "")
         action = task.type
 
         def start(job, done):
@@ -3324,6 +3326,8 @@ class Application(Gtk.Application):
 
             def execute():
                 try:
+                    package = installer._apt.get_apt_cache()[info.name]
+                    package_id = pk.Package.id_build(package.shortname, "", package.architecture(), "")
                     job.session.run(action, [package_id], progress)
                     installer._apt.sync_cache_installed_states()
                 except Exception as error:
@@ -3331,17 +3335,35 @@ class Application(Gtk.Application):
                 else:
                     GLib.idle_add(finish)
 
-            if self.download_blocked(task.download_size > 0):
-                GLib.idle_add(finish)
-                return
-            if self.current_pkginfo == info:
-                self.on_installer_progress(info, 0, True)
-            threading.Thread(target=execute, daemon=True).start()
+            def resolved(preview):
+                # Release the simulation, not the queued operation. Navigation
+                # must never cancel this callback or the queued action.
+                preview.client_finished_cb = None
+                self.installer.cancel_task(preview)
+                if preview.type != action:
+                    # An earlier job may have installed/removed it as a dependency.
+                    finish()
+                    return
+                if preview.info_ready_status != preview.STATUS_OK:
+                    finish(preview.error_message or _("The operation failed"))
+                    return
+                if self.download_blocked(preview.download_size > 0):
+                    finish()
+                    return
+                if deferred and not self.confirm_changes(changes_for(preview), preview):
+                    finish()
+                    return
+                if self.current_pkginfo == info:
+                    self.on_installer_progress(info, 0, True)
+                threading.Thread(target=execute, daemon=True).start()
 
-        # Release PackageKit's pending simulation before starting a second
-        # transaction. Its cancellation must not complete the queued job.
-        task.client_finished_cb = None
-        self.installer.cancel_task(task)
+            if deferred:
+                # This is a job-owned selection, independent of the details page.
+                self.installer.select_pkginfo(info, resolved, resolved, None, None,
+                                              use_mainloop=True, parent_window=self.main_window)
+            else:
+                resolved(task)
+
         if self.operations.add([info], start):
             return True
         self.show_package(info, self.previous_page)
@@ -4333,13 +4355,25 @@ class Application(Gtk.Application):
             self.populate_addons(pkginfo)
             return
 
-        # Call the installer to get the rest of the information
-        self.task_cancellable = self.installer.select_pkginfo(pkginfo,
-                                                              self.on_installer_info_ready, self.on_installer_info_error,
-                                                              self.on_installer_finished, self.on_installer_progress,
-                                                              use_mainloop=True)
+        self.prepare_package_actions(pkginfo)
 
         self.populate_addons(pkginfo)
+
+    def prepare_package_actions(self, pkginfo):
+        # PackageKit serializes simulations behind active transactions. Use the
+        # local installed state to offer the action immediately while busy.
+        if self.operations.jobs and pkginfo.pkg_hash.startswith("apt:"):
+            task = installer.InstallerTask(pkginfo, self.installer, None, None, None, None, None, None)
+            task.type = (task.UNINSTALL_TASK if self.installer.pkginfo_is_installed(pkginfo)
+                         else task.INSTALL_TASK)
+            task.set_version(self.installer)
+            task.info_ready_status = task.STATUS_OK
+            self.on_installer_info_ready(task, deferred=True)
+            return
+
+        self.task_cancellable = self.installer.select_pkginfo(
+            pkginfo, self.on_installer_info_ready, self.on_installer_info_error,
+            self.on_installer_finished, self.on_installer_progress, use_mainloop=True)
 
     def on_package_type_button_clicked(self, button, pkginfo):
         self.show_package(pkginfo, self.previous_page)
@@ -4371,7 +4405,7 @@ class Application(Gtk.Application):
         # The error ui changes can be handled in the normal callback
         self.on_installer_info_ready(task)
 
-    def on_installer_info_ready(self, task):
+    def on_installer_info_ready(self, task, deferred=False):
         pkginfo = task.pkginfo
         if pkginfo != self.current_pkginfo or task.cancellable.is_cancelled():
             return
@@ -4489,7 +4523,7 @@ class Application(Gtk.Application):
                                % {'downloadSize': get_size_for_display(task.download_size), 'localSize': get_size_for_display(task.install_size)}
 
         if task.info_ready_status != task.STATUS_UNKNOWN:
-            self.builder.get_object("application_size").set_label(sizeinfo)
+            self.builder.get_object("application_size").set_label("" if deferred else sizeinfo)
             self.flatpak_details_vgroup.set_visible(task.branch != "")
 
 
@@ -4497,9 +4531,8 @@ class Application(Gtk.Application):
             self.action_button.disconnect(self.action_button_signal_id)
             self.action_button_signal_id = 0
 
-        self.action_button_signal_id = self.action_button.connect("clicked",
-                                                                  self.on_action_button_clicked,
-                                                                  task)
+        self.action_button_signal_id = self.action_button.connect(
+            "clicked", self.on_action_button_clicked, task, deferred)
 
         bin_name = pkginfo.name.replace(":i386", "")
         exec_string = None

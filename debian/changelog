@@ -1,6 +1,10 @@
 mintinstallpp (8.4.6-b1ack) zena; urgency=medium
 
   [ B1ackOS ]
+  * Translate queue status labels and package counts in all 109 bundled
+    locales and update the gettext template. Add a DaVinci Resolve preview.
+  * Allow another APT install or removal to be queued while PackageKit is
+    busy. Check dependencies and confirm changes when the job starts.
   * Share one pkexec worker across APT installs, removals, updates and
     local deb actions until the queue drains. Keep Flatpak operations in
     the user process and serialize them with system package changes.
