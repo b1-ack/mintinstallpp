@@ -3,10 +3,14 @@
 from urllib.parse import urlparse
 import json
 import os
+import sys
+from pathlib import Path
 
 from gi.repository import GLib
 
-from mintcommon.installer import installer
+LIB = Path(__file__).resolve().parent / "usr/lib/linuxmint/mintinstall"
+sys.path.insert(0, str(LIB))
+from package_catalog import CatalogInstaller
 
 # The purpose of this script is to try and match up deb packages to their flatpak versions, if they exist. It
 # uses a single thread and takes around 5 minutes to complete on a 5ghz processor (if there are no new matches
@@ -34,7 +38,7 @@ ml = GLib.MainLoop.new(None, True)
 def quit_ml(sig=None, frame=None):
     ml.quit()
 
-os.chdir("./usr/lib/linuxmint/mintinstall")
+os.chdir(LIB)
 with open("apt_flatpak_match_data.info") as f:
     lists = json.load(f)
 
@@ -43,9 +47,8 @@ existing_matches = lists["apt_flatpak_matches"]
 
 class Scraper():
     def __init__(self):
-        self.installer = installer.Installer()
+        self.installer = CatalogInstaller()
         self.installer.init(self.init_done)
-        self.installer.initialize_appstream()
 
         self.fp = []
         self.apt = []

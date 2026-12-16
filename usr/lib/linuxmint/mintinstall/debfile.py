@@ -158,7 +158,7 @@ def extract_member(path, member):
     return None
 
 
-def extract_to_directory(path, member, directory):
+def extract_to_directory(path, member, directory, control=False):
     """Extract one regular file from a deb into directory, keeping its file name.
 
     Keeping the real name (and extension) lets the desktop pick the right default
@@ -176,10 +176,12 @@ def extract_to_directory(path, member, directory):
     if wanted == "" or basename == "":
         return None
 
-    target = os.path.join(directory, basename)
+    # Never hand a maintainer script to an executable file handler.
+    target = os.path.join(directory, basename + ".txt" if control else basename)
+    option = "--ctrl-tarfile" if control else "--fsys-tarfile"
 
     try:
-        process = subprocess.Popen(["dpkg-deb", "--fsys-tarfile", path],
+        process = subprocess.Popen(["dpkg-deb", option, path],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError as e:
         print("MintInstall: Could not open '%s': %s" % (path, e))
@@ -227,45 +229,27 @@ def remove_temp_file(path):
         pass
 
 
-def list_contents(path):
-    """Return (member, size, is_dir) tuples for the contents of a .deb file."""
-    try:
-        result = subprocess.run(["dpkg-deb", "--contents", path],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                timeout=60)
-    except (OSError, subprocess.SubprocessError) as e:
-        print("MintInstall: Could not list '%s': %s" % (path, e))
-        return []
-
-    if result.returncode != 0:
-        return []
-
+def list_contents(path, control=False):
+    """Read paths directly from tar headers, including spaces and empty folders."""
+    option = "--ctrl-tarfile" if control else "--fsys-tarfile"
     entries = []
-
-    for line in result.stdout.decode("utf-8", errors="replace").splitlines():
-        parts = line.split(None, 5)
-
-        if len(parts) < 6:
-            continue
-
-        permissions = parts[0]
-        member = parts[5].strip()
-
-        if member in (".", "./"):
-            continue
-
-        # Symlinks are listed as "name -> target".
-        if " -> " in member:
-            member = member.split(" -> ", 1)[0].strip()
-
-        try:
-            size = int(parts[2])
-        except ValueError:
-            size = 0
-
-        entries.append((member, size, permissions.startswith("d")))
-
-    return entries
+    try:
+        with subprocess.Popen(["dpkg-deb", option, path], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as process:
+            with tarfile.open(fileobj=process.stdout, mode="r|", errors="replace") as archive:
+                for entry in archive:
+                    parts = tuple(part for part in entry.name.split("/") if part not in ("", "."))
+                    if parts and ".." not in parts:
+                        entries.append((parts, entry.name, entry.size, entry.isdir()))
+            # Drain any padding before waiting for dpkg-deb to exit.
+            while process.stdout.read(65536):
+                pass
+        if process.returncode:
+            raise OSError("dpkg-deb failed (%s)" % option)
+    except (OSError, tarfile.TarError) as error:
+        print("MintInstall: Could not list '%s': %s" % (path, error))
+        return []
+    return sorted(entries, key=lambda entry: entry[0])
 
 
 def get_unmet_dependencies(path):
@@ -370,3 +354,30 @@ def remove(package):
     Returns (returncode, combined_output).
     """
     return _run_apt(["remove", "-y", package])
+
+
+def plan_action(path, package, remove=False):
+    """Simulate the same apt-get action and check which archives need fetching."""
+    args = ["remove", package] if remove else ["install", path]
+
+    def query(*options):
+        result = subprocess.run(["apt-get", "-o", "Debug::NoLocking=1", *options, *args],
+                                env=dict(os.environ, LC_ALL="C"), capture_output=True,
+                                text=True, errors="replace", timeout=60)
+        if result.returncode:
+            raise RuntimeError(result.stderr or result.stdout)
+        return result.stdout.splitlines()
+
+    changes = []
+    for line in query("--simulate"):
+        fields = line.split()
+        if line.startswith("Inst "):
+            kind = "to_update" if fields[2].startswith("[") else "to_install"
+            changes.append((kind, fields[1]))
+        elif line.startswith("Remv "):
+            changes.append(("to_remove", fields[1]))
+
+    # --print-uris omits archives already present in APT's archive directory.
+    remote = any(line.startswith("'") and not line.startswith(("'file:", "'copy:"))
+                 for line in query("--print-uris", "--download-only", "-y"))
+    return changes, remote

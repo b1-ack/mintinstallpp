@@ -7,7 +7,6 @@ import os
 import gettext
 import threading
 import locale
-import urllib.request, urllib.parse, urllib.error
 import random
 from datetime import datetime
 import subprocess
@@ -23,11 +22,15 @@ import traceback
 from operator import attrgetter
 
 import gi
+from gi.repository import GLib
+GLib.set_prgname("mintinstall")
+
 gi.require_version('Gtk', '3.0')
 gi.require_version('XApp', '1.0')
-from gi.repository import Gtk, Gdk, GdkPixbuf, GObject, GLib, Gio, XApp, Pango
+from gi.repository import Gtk, Gdk, GdkPixbuf, GObject, Gio, XApp, Pango
 import cairo
 
+import xapp.os
 from mintcommon.installer import installer
 from mintcommon.installer import dialogs
 import prefs
@@ -35,6 +38,9 @@ import apt_sources
 import reviews
 import housekeeping
 import debfile
+from operations import OperationQueue, changes_for
+from package_catalog import CatalogInstaller, PackageIndex
+from mintcommon.installer.pkgInfo import AptPkgInfo
 import appstreamfile
 from misc import print_timing, networking_available, get_os_name
 import imaging
@@ -96,7 +102,6 @@ ALIASES['gimp'] = "Gimp"
 ALIASES['gnome-maps'] = "GNOME Maps"
 ALIASES['thunderbird'] = "Thunderbird"
 ALIASES['pia-manager'] = "PIA Manager"
-ALIASES['skypeforlinux'] = "Skype"
 ALIASES['google-earth-pro-stable'] = "Google Earth"
 ALIASES['whatsapp-desktop'] = "WhatsApp"
 ALIASES['wine-installer'] = "Wine"
@@ -228,9 +233,11 @@ class FlatpakAddonRow(Gtk.ListBoxRow):
             self.spinner.hide()
 
     def info_ready(self, task):
-        self.app.installer.execute_task(task)
-        self.action.set_label("")
-        self.app.update_activity_widgets()
+        if self.app.queue_task(task):
+            self.action.set_label(_("Queued"))
+            self.action.set_sensitive(False)
+        else:
+            self.update_button()
 
     def info_error(self, task):
         self.task = task
@@ -242,6 +249,9 @@ class FlatpakAddonRow(Gtk.ListBoxRow):
         self.action.get_style_context().remove_class("destructive-action")
 
     def action_clicked(self, widget):
+        if self.app.operations.contains(self.addon_pkginfo.pkg_hash):
+            return
+        self.action.set_sensitive(False)
         self.app.installer.select_pkginfo(self.addon_pkginfo,
                                           self.info_ready, self.info_error,
                                           self.installer_finished, self.installer_progress,
@@ -671,9 +681,14 @@ class Application(Gtk.Application):
         else:
             self.locale = self.locale.split("_")[0]
 
-        self.installer = installer.Installer()
+        self.installer = CatalogInstaller()
+        self.operations = OperationQueue(self.update_activity_widgets,
+                                         lambda error: dialogs.show_error(str(error), self.main_window))
+        self.refresh_pending = False
+        self.checked_remotes = set()
         self.installer.connect("appstream-changed", self.on_appstream_changed)
         self.task_cancellable = None
+        self.addons_cancellable = None
         self.current_task = None
         self.recursion_buster = False
 
@@ -701,6 +716,7 @@ class Application(Gtk.Application):
         self.deb_icon_path = None
         self._update_check_running = False
         self._upgradable_hashes = set()
+        self.available_updates = []
         self._installed_pkg_hashes = []
 
         self.one_package_idle_timer = 0
@@ -725,17 +741,9 @@ class Application(Gtk.Application):
             self.add_window(self.main_window)
             self.update_conditional_widgets()
 
-            t = threading.Thread(target=self._init_installer_thread, args=[])
-            t.start()
+            self.installer.init(self.on_installer_ready)
 
         self.main_window.present()
-
-    def _init_installer_thread(self):
-        if self.installer.init_sync():
-            GLib.idle_add(self.on_installer_ready)
-        else:
-            self.page_stack.set_visible_child_name(self.PAGE_GENERATING_CACHE)
-            self.installer.init(self.on_installer_ready)
 
     def do_command_line(self, command_line, data=None):
         Gtk.Application.do_command_line(self, command_line)
@@ -760,14 +768,14 @@ class Application(Gtk.Application):
             print("MintInstall: file not found", args[1])
             sys.exit(1)
         elif num == 2 and args[1].startswith("appstream://"):
-            self.open([Gio.File.new_for_uri(args[1])], "")
-            self.activate()
+            self.do_open([Gio.File.new_for_uri(args[1])], 1, "")
+            self.do_activate()
             return 0
         elif num > 1:
             print("MintInstall: Unknown arguments", args[1:])
             sys.exit(1)
 
-        self.activate()
+        self.do_activate()
         return 0
 
     def open_file_argument(self, argument):
@@ -775,8 +783,8 @@ class Application(Gtk.Application):
             file = try_method(argument)
 
             if file.query_exists(None):
-                self.open([file], "")
-                self.activate()
+                self.do_open([file], 1, "")
+                self.do_activate()
                 return True
 
         return False
@@ -803,7 +811,7 @@ class Application(Gtk.Application):
         elif path.endswith((".metainfo.xml", ".appdata.xml")):
             self.show_appstream_page(path)
         elif path.endswith(".flatpakrepo"):
-            if self.installer.is_busy():
+            if self.operations.jobs or self.installer.is_busy():
                 dialog = Gtk.MessageDialog(self.main_window,
                                            Gtk.DialogFlags.MODAL,
                                            Gtk.MessageType.WARNING,
@@ -936,16 +944,6 @@ class Application(Gtk.Application):
         self.deb_status_label.hide()
 
     def show_deb_page(self, path):
-        if self.installer.is_busy():
-            dialog = Gtk.MessageDialog(self.main_window,
-                                       Gtk.DialogFlags.MODAL,
-                                       Gtk.MessageType.WARNING,
-                                       Gtk.ButtonsType.OK,
-                                       _("Cannot process this file while there are active operations.\nPlease try again after they finish."))
-            dialog.run()
-            dialog.destroy()
-            return
-
         metadata = debfile.read_metadata(path)
 
         if metadata is None:
@@ -1037,8 +1035,9 @@ class Application(Gtk.Application):
 
         self.set_local_page_rows(self.build_deb_rows(installed_version))
 
-        self.deb_install_button.set_sensitive(True)
-        self.deb_remove_button.set_sensitive(True)
+        available = not self.operations.contains("apt:" + self.current_deb_package)
+        self.deb_install_button.set_sensitive(available)
+        self.deb_remove_button.set_sensitive(available)
 
         if installed_version is None:
             self.deb_install_button.set_label(_("Install"))
@@ -1057,13 +1056,23 @@ class Application(Gtk.Application):
 
     def _check_deb_dependencies_thread(self, path):
         unmet = debfile.get_unmet_dependencies(path)
-        GLib.idle_add(self.on_deb_dependencies_ready, path, unmet)
+        remote = False
+        if not unmet and not networking_available():
+            try:
+                _, remote = debfile.plan_action(path, None)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print("MintInstall: Could not simulate local installation:", error)
+        GLib.idle_add(self.on_deb_dependencies_ready, path, unmet, remote)
 
-    def on_deb_dependencies_ready(self, path, unmet):
+    def on_deb_dependencies_ready(self, path, unmet, remote=False):
         if path != self.current_deb_path:
             return False
 
-        if unmet:
+        if remote and not networking_available():
+            self.deb_dependency_label.set_text(
+                _("No Internet connection. Required packages and dependencies cannot be downloaded."))
+            self.deb_dependency_box.show()
+        elif unmet:
             title = GLib.markup_escape_text(_("Unmet dependencies"))
             dependencies = GLib.markup_escape_text(", ".join(unmet))
             self.deb_dependency_label.set_markup("<b>%s</b>\n%s" % (title, dependencies))
@@ -1081,6 +1090,7 @@ class Application(Gtk.Application):
             self.build_deb_files_window()
 
         path = self.current_deb_path
+        self.deb_files_path = path
 
         if self.deb_icon.get_pixbuf() is not None:
             self.deb_files_icon.set_from_pixbuf(self.deb_icon.get_pixbuf())
@@ -1099,37 +1109,52 @@ class Application(Gtk.Application):
         threading.Thread(target=self._load_deb_files_thread, args=(path,), daemon=True).start()
 
     def _load_deb_files_thread(self, path):
-        entries = debfile.list_contents(path)
-        GLib.idle_add(self.on_deb_files_ready, path, entries)
+        control = debfile.list_contents(path, control=True)
+        files = debfile.list_contents(path)
+        GLib.idle_add(self.on_deb_files_ready, path, control, files)
 
-    def on_deb_files_ready(self, path, entries):
-        if path != self.current_deb_path:
+    def on_deb_files_ready(self, path, control, files):
+        if path != self.deb_files_path:
             return False
 
+        store = self.deb_files_store
+        view = self.deb_files_view
+        view.set_model(None)
+        store.clear()
+        count = 0
+        metadata = store.append(None, ["folder-symbolic", "DEBIAN", "", "", True, True])
+        for root, entries, is_control in ((metadata, control, True), (None, files, False)):
+            folders = {}
+            for parts, member, size, is_dir in entries:
+                parent = root
+                depth = len(parts) if is_dir else len(parts) - 1
+                for level in range(1, depth + 1):
+                    key = parts[:level]
+                    if key not in folders:
+                        folders[key] = store.append(parent, [
+                            "folder-symbolic", key[-1], "", "", True, is_control])
+                    parent = folders[key]
+                if not is_dir:
+                    store.append(parent, ["text-x-generic-symbolic", parts[-1],
+                                          get_size_for_display(size), member, False, is_control])
+                    count += 1
+
+        view.set_model(store)
+        view.expand_all()
         self.deb_files_spinner.stop()
-        self.deb_files_store.clear()
-
-        # Only files are listed, directories are left out.
-        files = [entry for entry in entries if not entry[2]]
-
-        for member, size, is_dir in files:
-            name = member[2:] if member.startswith("./") else member
-            self.deb_files_store.append(["text-x-generic-symbolic", name, get_size_for_display(size), member, False])
-
-        self.deb_files_count_label.set_label(gettext.ngettext("%d file", "%d files", len(files)) % len(files))
+        self.deb_files_count_label.set_label(gettext.ngettext("%d file", "%d files", count) % count)
         self.deb_files_stack.set_visible_child_name("list")
-
         return False
 
     def on_deb_files_row_activated(self, view, tree_path, column):
-        """Double click (or Enter) on a file: open it with the default application."""
-        if self.current_deb_path is None:
-            return
-
+        """Toggle a directory or open a temporary copy of the selected file."""
         row = self.deb_files_store[tree_path]
-        member, is_dir = row[3], row[4]
-
+        member, is_dir, control = row[3], row[4], row[5]
         if is_dir:
+            if view.row_expanded(tree_path):
+                view.collapse_row(tree_path)
+            else:
+                view.expand_row(tree_path, False)
             return
 
         if self.deb_files_temp_dir is None or not os.path.isdir(self.deb_files_temp_dir):
@@ -1140,10 +1165,10 @@ class Application(Gtk.Application):
 
         self.deb_files_window.get_window().set_cursor(Gdk.Cursor.new_from_name(Gdk.Display.get_default(), "wait"))
         threading.Thread(target=self._extract_deb_file_thread,
-                         args=(self.current_deb_path, member, directory), daemon=True).start()
+                         args=(self.deb_files_path, member, directory, control), daemon=True).start()
 
-    def _extract_deb_file_thread(self, path, member, directory):
-        extracted = debfile.extract_to_directory(path, member, directory)
+    def _extract_deb_file_thread(self, path, member, directory, control):
+        extracted = debfile.extract_to_directory(path, member, directory, control)
         GLib.idle_add(self.on_deb_file_extracted, member, extracted)
 
     def on_deb_file_extracted(self, member, extracted):
@@ -1224,17 +1249,20 @@ class Application(Gtk.Application):
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
 
-        # icon, displayed path, displayed size, member name inside the deb, is a directory
-        self.deb_files_store = Gtk.ListStore(str, str, str, str, bool)
-        view = Gtk.TreeView(model=self.deb_files_store)
+        # Icon, basename, size, original member, directory, control archive.
+        self.deb_files_store = Gtk.TreeStore(str, str, str, str, bool, bool)
+        view = self.deb_files_view = Gtk.TreeView(model=self.deb_files_store)
+        view.set_search_column(1)
         view.connect("row-activated", self.on_deb_files_row_activated)
 
+        path_column = Gtk.TreeViewColumn(_("File"))
         icon_renderer = Gtk.CellRendererPixbuf()
-        view.append_column(Gtk.TreeViewColumn("", icon_renderer, icon_name=0))
-
+        path_column.pack_start(icon_renderer, False)
+        path_column.add_attribute(icon_renderer, "icon-name", 0)
         path_renderer = Gtk.CellRendererText()
         path_renderer.set_property("ellipsize", Pango.EllipsizeMode.MIDDLE)
-        path_column = Gtk.TreeViewColumn(_("File"), path_renderer, text=1)
+        path_column.pack_start(path_renderer, True)
+        path_column.add_attribute(path_renderer, "text", 1)
         path_column.set_expand(True)
         view.append_column(path_column)
 
@@ -1389,34 +1417,42 @@ class Application(Gtk.Application):
         self.back_button.set_sensitive(True)
         self.page_stack.set_visible_child_name(self.PAGE_DEB)
 
-    def confirm_package_changes(self, package_names):
-        """Confirm upgrading the given packages, with the window installs and upgrades use."""
-        from mintcommon.installer.installer import InstallerTask
-        from mintcommon.installer.pkgInfo import AptPkgInfo
-
-        task = InstallerTask(
-            pkginfo=None,
-            installer=self.installer,
-            client_info_ready_callback=None,
-            client_info_error_callback=None,
-            client_installer_finished_cb=None,
-            client_installer_progress_cb=None,
-            installer_cleanup_cb=None,
-            installer_error_cleanup_cb=None,
-            use_mainloop=True,
-        )
-        # The dialog lists apt changes only for packages coming from apt.
-        task.pkginfo = AptPkgInfo(pkg_hash="apt:" + package_names[0])
+    def confirm_changes(self, changes, source=None):
+        if len(changes) <= 1:
+            return True
+        # Use the grouped view for every backend, including mixed transactions.
+        # UPDATE_TASK prevents mintcommon from hiding the selected package.
+        task = installer.InstallerTask(AptPkgInfo("apt:changes"), self.installer,
+                                      None, None, None, None, None, None)
+        task.type = task.UPDATE_TASK
         task.parent_window = self.main_window
-        task.type = InstallerTask.UPDATE_TASK
-        task.to_update = [DebChangeEntry(name) for name in package_names]
+        for kind, name in changes:
+            getattr(task, kind).append(DebChangeEntry(name))
+        if source:
+            task.download_size = source.download_size
+            task.install_size = source.install_size
+            task.freed_size = source.freed_size
 
-        dia = dialogs.ChangesConfirmDialog(None, task, parent=self.main_window)
-        res = dia.run()
-        dia.hide()
-        dia.destroy()
+        dialog = dialogs.ChangesConfirmDialog(None, task, parent=self.main_window)
+        try:
+            return dialog.run() == Gtk.ResponseType.OK
+        finally:
+            dialog.destroy()
 
-        return res == Gtk.ResponseType.OK
+    def download_blocked(self, required):
+        if required and not networking_available():
+            dialogs.show_error(_("No Internet connection. Required packages and dependencies cannot be downloaded."),
+                               self.main_window)
+            return True
+        return False
+
+    def apt_info(self, name):
+        key = "apt:" + name
+        if key in self.installer.cache:
+            return self.installer.cache[key]
+        info = AptPkgInfo(key)
+        info.name = name
+        return info
 
     def on_deb_install_clicked(self, button):
         self.start_deb_action(update=(button.get_label() == _("Update")))
@@ -1425,33 +1461,55 @@ class Application(Gtk.Application):
         self.start_deb_action(remove=True)
 
     def start_deb_action(self, update=False, remove=False):
-        if remove:
-            if self.current_deb_package is None:
-                return
-        elif self.current_deb_path is None:
-            return
-
-        if update and not self.confirm_package_changes([self.current_deb_package]):
+        path, name = self.current_deb_path, self.current_deb_package
+        if not name or not path or self.operations.contains("apt:" + name):
             return
 
         self.deb_install_button.set_sensitive(False)
         self.deb_remove_button.set_sensitive(False)
-        self.deb_spinner.show()
-        self.deb_spinner.start()
-        self.deb_status_label.set_label(_("Removing...") if remove else _("Installing..."))
+        self.deb_status_label.set_label(_("Queued"))
         self.deb_status_label.show()
 
-        # apt can take a while, keep it off the UI thread.
-        thread = threading.Thread(target=self._deb_action_thread, args=(remove, update), daemon=True)
-        thread.start()
+        def start(job, done):
+            def finish(code=None, output=""):
+                done()
+                if path == self.current_deb_path:
+                    if code is None:
+                        self.deb_status_label.hide()
+                        self.refresh_deb_state()
+                    else:
+                        self.on_deb_action_finished(remove, update, code, output)
+                elif code:
+                    dialogs.show_error(output, self.main_window)
 
-    def _deb_action_thread(self, remove, update):
-        if remove:
-            returncode, output = debfile.remove(self.current_deb_package)
-        else:
-            returncode, output = debfile.install(self.current_deb_path)
+            def execute():
+                try:
+                    result = debfile.remove(name) if remove else debfile.install(path)
+                    if result[0] == 0:
+                        installer._apt.sync_cache_installed_states()
+                    GLib.idle_add(finish, *result)
+                except Exception as error:
+                    GLib.idle_add(finish, -1, str(error))
 
-        GLib.idle_add(self.on_deb_action_finished, remove, update, returncode, output)
+            def ready(changes, remote):
+                if self.download_blocked(remote) or not self.confirm_changes(changes):
+                    finish()
+                    return
+                if path == self.current_deb_path:
+                    self.deb_spinner.show()
+                    self.deb_spinner.start()
+                    self.deb_status_label.set_label(_("Removing...") if remove else _("Installing..."))
+                threading.Thread(target=execute, daemon=True).start()
+
+            def prepare():
+                try:
+                    GLib.idle_add(ready, *debfile.plan_action(path, name, remove))
+                except Exception as error:
+                    GLib.idle_add(finish, -1, str(error))
+
+            threading.Thread(target=prepare, daemon=True).start()
+
+        self.operations.add([self.apt_info(name)], start)
 
     def on_deb_action_finished(self, remove, update, returncode, output):
         self.deb_spinner.stop()
@@ -1565,6 +1623,7 @@ class Application(Gtk.Application):
         self.builder = load_builder("mintinstall.glade")
 
         self.main_window = self.builder.get_object("main_window")
+        imaging.set_scale_widget(self.main_window)
         self.main_window.set_title(_("Software Manager"))
         GLib.set_application_name(_("Software Manager"))
         self.set_default_window_size()
@@ -1719,6 +1778,10 @@ class Application(Gtk.Application):
 
         self.addons_listbox = self.builder.get_object("box_addons")
         self.addons_listbox.set_header_func(list_header_func, None)
+
+        self.addons_page = self.builder.get_object("addons_page")
+        self.addons_content = self.builder.get_object("addons_content_frame")
+        self.addons_spinner = self.builder.get_object("addons_spinner")
         self.package_details_listbox = self.builder.get_object("package_details_listbox")
 
         self.app_list_stack = self.builder.get_object("app_list_stack")
@@ -1803,11 +1866,12 @@ class Application(Gtk.Application):
         self.subcat_flowbox.connect("child-activated", self.on_subcategory_selected)
 
     def refresh_cache(self):
-        self.page_stack.set_visible_child_name(self.PAGE_GENERATING_CACHE)
-
-        self.installer.force_new_cache(self._on_refresh_cache_complete)
-
-    def _on_refresh_cache_complete(self):
+        if self.operations.jobs:
+            self.refresh_pending = True
+            return
+        self.discard_preview()
+        self.refresh_pending = False
+        self.page_stack.set_visible_child_name(self.PAGE_LOADING)
         self.add_categories()
         self.installer.init(self.on_installer_ready)
 
@@ -1911,6 +1975,7 @@ class Application(Gtk.Application):
 
     def _apply_update_button_state(self, result):
         n_updates, upgradable_names, fp_pkginfos = result
+        self.available_updates = [self.apt_info(name) for name in upgradable_names] + list(fp_pkginfos)
         self._update_check_running = False
         self._update_available_count = n_updates
         self._high_priority_update = any(
@@ -1977,10 +2042,7 @@ class Application(Gtk.Application):
     def on_apt_refresh_clicked(self, widget, data=None):
         self.update_button.set_sensitive(False)
 
-        # Show the same "Generating cache" page used while the application
-        # cache is being rebuilt.  Refreshing the APT lists can take a while,
-        # and without this the window just sits on the old page and looks
-        # frozen until the refresh finishes.
+        # Keep the refresh visible while PackageKit updates the APT lists.
         self.page_stack.set_visible_child_name(self.PAGE_GENERATING_CACHE)
 
         def _do_refresh():
@@ -1999,204 +2061,191 @@ class Application(Gtk.Application):
 
     def _on_apt_refresh_done(self):
         self._refresh_update_button_state()
-        self.refresh_cache()
+        if self.installer.have_flatpak:
+            self.installer.refresh_remotes(self.installer.cache.flatpak_remote_infos, self.refresh_cache)
+        else:
+            self.refresh_cache()
         return False
 
     def on_update_all_clicked(self, widget, data=None):
-        """Install all available updates (APT + Flatpak) via PackageKit/Flatpak, without a terminal."""
-        try:
-            from gi.repository import PackageKitGlib as pk
+        packages = [pkg for pkg in self.available_updates
+                    if not self.operations.contains(pkg.pkg_hash)]
+        if packages:
+            if self.current_pkginfo in packages:
+                self.discard_preview()
+                self.action_button.set_sensitive(False)
+                self.single_update_button.set_sensitive(False)
+            self.operations.add(packages, lambda job, done: self.prepare_updates(job, done, True))
 
-            # Hide the header button while the installation runs: the active
-            # tasks spinner takes its place, and the button can't be hovered
-            # for a stale "Checking for updates" tooltip meanwhile.
-            self.update_button.hide()
-            self.update_button.set_sensitive(False)
+    def on_single_update_clicked(self, button):
+        self.update_single_package(self.current_pkginfo)
 
-            # Refresh the APT lists first (like 'Check for updates' does), then
-            # fetch the updates that are actually available afterwards.
-            def _get_updates_and_run():
-                try:
-                    client = pk.Task()
-                    client.refresh_cache_sync(False, None, lambda *a: None, None)
-                    res = client.get_updates_sync(pk.FilterEnum.NONE, None, lambda *a: None, None)
-                    sack = res.get_package_sack()
-                    pk_pkgs = sack.get_array()
-                except Exception as e:
-                    print("MintInstall: PackageKit get_updates error:", e)
-                    pk_pkgs = []
-                GLib.idle_add(self._on_pk_updates_ready, pk_pkgs)
+    def update_single_package(self, pkginfo):
+        if pkginfo and not self.operations.contains(pkginfo.pkg_hash):
+            self.discard_preview()
+            self.operations.add([pkginfo], self.prepare_updates)
+            self.single_update_button.set_sensitive(False)
+            self.action_button.set_sensitive(False)
 
-            t = threading.Thread(target=_get_updates_and_run, daemon=True)
-            t.start()
-        except Exception as e:
-            print("MintInstall: on_update_all_clicked error:", e)
-
-    def _on_pk_updates_ready(self, pk_pkgs):
-        """Called in the main thread once the APT updates were fetched from PackageKit."""
-        try:
-            self._clear_update_button_loading()
-
-            # Collect the Flatpak updates (synchronous - this call is fast)
-            fp_pkginfos = []
-            if self.installer.have_flatpak:
-                try:
-                    fp_pkginfos = self.installer.list_updated_flatpak_pkginfos()
-                except Exception as e:
-                    print("MintInstall: could not list flatpak updates:", e)
-
-            if not pk_pkgs and not fp_pkginfos:
-                self.update_button.show()
-                self.update_button.set_sensitive(True)
-                self._set_update_button_icon(self._update_available_count)
-                return False
-
-            # --- Simple confirmation dialog listing all updates ---
-            dia = Gtk.Dialog(title=_("Updates"), transient_for=self.main_window, modal=True)
-            dia.set_default_size(450, 380)
-            dia.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
-            dia.add_button(_("Update"), Gtk.ResponseType.OK)
-            dia.set_default_response(Gtk.ResponseType.OK)
-
-            content = dia.get_content_area()
-            content.set_spacing(6)
-            content.set_border_width(12)
-
-            lbl = Gtk.Label()
-            lbl.set_markup("<b><big>%s</big></b>\n\n%s" % (
-                _("Updates are available"),
-                _("The following packages will be upgraded:")
-            ))
-            lbl.set_xalign(0)
-            lbl.set_line_wrap(True)
-            content.pack_start(lbl, False, False, 0)
-
-            scroll = Gtk.ScrolledWindow()
-            scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-            scroll.set_min_content_height(200)
-
-            store = Gtk.ListStore(str, str)  # name, type
-            if pk_pkgs:
-                for p in pk_pkgs:
-                    store.append([p.get_name(), "APT"])
-            if fp_pkginfos:
-                for p in fp_pkginfos:
-                    store.append([p.name, "Flatpak"])
-
-            tv = Gtk.TreeView(model=store)
-            tv.set_headers_visible(True)
-            tv.append_column(Gtk.TreeViewColumn(_("Package"),
-                Gtk.CellRendererText(), text=0))
-            tv.append_column(Gtk.TreeViewColumn(_("Type"),
-                Gtk.CellRendererText(), text=1))
-            scroll.add(tv)
-            content.pack_start(scroll, True, True, 0)
-
-            content.show_all()
-            res = dia.run()
-            dia.hide()
-            dia.destroy()
-
-            if res != Gtk.ResponseType.OK:
-                self.update_button.show()
-                self.update_button.set_sensitive(True)
-                self._set_update_button_icon(self._update_available_count)
-                return False
-
-            # Start the installation - counter to wait for both tasks to finish
-            pending = [0]
-            if pk_pkgs:
-                pending[0] += 1
-            if fp_pkginfos:
-                pending[0] += 1
-
-            self.update_button.set_sensitive(False)
-            self.active_tasks_button.show()
-            self.active_tasks_spinner.start()
-
-            def _one_done(_task=None):
-                pending[0] -= 1
-                if pending[0] <= 0:
-                    self._on_upgrade_all_done()
-
-            self._fp_update_done_cb = _one_done
-
-            # --- APT via PackageKit ---
-            if pk_pkgs:
-                def _apt_done(task=None):
-                    if task is not None and getattr(task, "error_message", None):
-                        _one_done(task)
-                        return
-                    # Clean up packages the update left behind before the
-                    # list is refreshed, like 'apt autoremove -y' does.
-                    self._run_autoremove(lambda: _one_done(task))
-
-                self._execute_apt_updates(pk_pkgs, _apt_done)
-
-            # --- Flatpak via the installer's built-in pipeline ---
-            if fp_pkginfos:
-                self.installer.select_flatpak_updates(
-                    [],                            # [] = update everything available
-                    self._on_fp_update_info_ready, # info_ready -> confirm, then execute
-                    self._on_fp_update_skipped,    # info_error
-                    _one_done,                     # finished
-                    self._on_upgrade_progress,     # progress
-                )
-
-        except Exception as e:
-            print("MintInstall: _on_pk_updates_ready error:", e)
-            self.update_button.show()
-
-        return False
-
-    def _execute_apt_updates(self, pk_pkgs, done_callback):
-        """Run a PackageKit APT update transaction for the given PkPackages."""
+    def prepare_updates(self, job, done, bulk=False):
+        """Resolve updates at the head of the queue, then confirm both backends once."""
         from gi.repository import PackageKitGlib as pk
-        from mintcommon.installer.installer import InstallerTask
-        from mintcommon.installer.pkgInfo import AptPkgInfo
+        apt_names = {p.name.split(":")[0] for p in job.packages if p.pkg_hash.startswith("apt:")}
+        flatpaks = [p for p in job.packages if p.pkg_hash.startswith("fp:")]
+        completed = False
 
-        # Create lightweight pkginfos to display in the "active tasks" view
-        self._pending_apt_pkginfos = []
-        for p in pk_pkgs:
-            info = AptPkgInfo(pkg_hash="apt:" + p.get_name())
-            info.name = p.get_name()
-            info.display_name = p.get_name().capitalize()
-            info.summary = ""
-            self._pending_apt_pkginfos.append(info)
+        def finish(task=None):
+            nonlocal completed
+            if completed:
+                return
+            completed = True
+            XApp.set_window_progress(self.main_window, 0)
+            self.refresh_pending = True
+            done()
 
-        apt_task = InstallerTask(
-            pkginfo=None,
-            installer=self.installer,
-            client_info_ready_callback=None,
-            client_info_error_callback=None,
-            client_installer_finished_cb=done_callback,
-            client_installer_progress_cb=self._on_upgrade_progress,
-            installer_cleanup_cb=self.installer._task_finished,
-            installer_error_cleanup_cb=self.installer._task_error,
-        )
-        apt_task.type = InstallerTask.UPDATE_TASK
-        apt_task.to_update = list(pk_pkgs)
-        apt_task.info_ready_status = InstallerTask.STATUS_OK
-        pkg_ids = [p.get_id() for p in pk_pkgs]
+        def fail(error):
+            if not completed:
+                dialogs.show_error(str(error), self.main_window)
+                finish()
 
-        def _apt_execute():
-            def _worker():
+        def check_result(result):
+            error = result.get_error_code()
+            if error:
+                raise RuntimeError(error.get_details())
+
+        def resolve():
+            try:
+                packages = []
+                changes = []
+                if apt_names:
+                    client = pk.Client()
+                    if bulk:
+                        client.refresh_cache(False, None, lambda *args: None, None)
+                    result = client.get_updates(pk.FilterEnum.NONE, None, lambda *args: None, None)
+                    check_result(result)
+                    packages = [p for p in result.get_package_array() if p.get_name() in apt_names]
+                if packages:
+                    result = client.update_packages(1 << pk.TransactionFlagEnum.SIMULATE,
+                                                    [p.get_id() for p in packages], None, lambda *args: None, None)
+                    check_result(result)
+                    kinds = {pk.InfoEnum.INSTALLING: "to_install", pk.InfoEnum.REMOVING: "to_remove",
+                             pk.InfoEnum.UPDATING: "to_update", pk.InfoEnum.DOWNGRADING: "to_downgrade",
+                             pk.InfoEnum.REINSTALLING: "to_reinstall"}
+                    for pkg in result.get_package_array():
+                        if pkg.get_info() in kinds:
+                            changes.append((kinds[pkg.get_info()], pkg.get_name()))
+                    seen = {name for kind, name in changes}
+                    changes.extend(("to_update", p.get_name()) for p in packages if p.get_name() not in seen)
+                GLib.idle_add(select_flatpaks, packages, changes)
+            except Exception as error:
+                GLib.idle_add(fail, error)
+
+        def select_flatpaks(packages, changes):
+            if not flatpaks:
+                ready(packages, changes, None)
+                return
+            try:
+                self.installer.select_flatpak_updates(
+                    [p.refid for p in flatpaks], lambda task: ready(packages, changes, task),
+                    lambda task: fail(task.error_message), finish, self._on_upgrade_progress,
+                    use_mainloop=True)
+            except Exception as error:
+                fail(error)
+
+        def ready(packages, changes, fp_task):
+            try:
+                confirm_and_start(packages, changes, fp_task)
+            except Exception as error:
+                if fp_task:
+                    fp_task.cancel()
+                fail(error)
+
+        def confirm_and_start(packages, changes, fp_task):
+            if completed:
+                return
+            if fp_task:
+                fp_task.parent_window = self.main_window
+                if fp_task.info_ready_status != fp_task.STATUS_OK:
+                    fp_task.cancel()
+                    fail(fp_task.error_message or _("The operation failed"))
+                    return
+                changes.extend((kind, name + " (Flatpak)") for kind, name in changes_for(fp_task))
+            if (not changes or (fp_task and self.download_blocked(fp_task.download_size > 0))
+                    or not self.confirm_changes(changes)):
+                if fp_task:
+                    fp_task.cancel()
+                finish()
+                return
+
+            def start_flatpaks():
+                if not fp_task:
+                    finish()
+                    return
+                job.packages = flatpaks
+                job.current = flatpaks[0]
+                self.update_activity_widgets()
                 try:
-                    upgrade_client = pk.Task()
-                    upgrade_client.update_packages_sync(pkg_ids, None, lambda *a: None, None)
-                except Exception as e:
-                    print("MintInstall: PackageKit update_packages error:", e)
-                    apt_task.error_message = str(e)
-                if apt_task.error_message:
-                    apt_task.call_error_cleanup_callback()
-                else:
-                    apt_task.call_finished_cleanup_callback()
-            threading.Thread(target=_worker, daemon=True).start()
+                    fp_task.transaction.transaction.connect(
+                        "new-operation", lambda tx, op, progress: GLib.idle_add(
+                            self.mark_current, job, op.get_ref()))
+                    self.installer.execute_task(fp_task)
+                except Exception as error:
+                    fp_task.cancel()
+                    fail(error)
 
-        apt_task.confirm = lambda: True  # the confirmation is asked for before calling this
-        apt_task.execute = _apt_execute
-        apt_task.cancel = lambda: None
-        self.installer.execute_task(apt_task)
+            if not packages:
+                start_flatpaks()
+                return
+
+            job.packages = [self.apt_info(p.get_name()) for p in packages] + flatpaks
+            job.current = job.packages[0]
+            self.update_activity_widgets()
+
+            def progress(info, kind, data):
+                if kind == pk.ProgressType.PACKAGE_ID and info.get_package_id():
+                    GLib.idle_add(self.mark_current, job, info.get_package_id().split(";")[0])
+                elif kind == pk.ProgressType.PERCENTAGE:
+                    GLib.idle_add(self._on_upgrade_progress, None, info.get_percentage(), False)
+
+            def apt_failed(error):
+                if fp_task:
+                    fp_task.cancel()
+                fail(error)
+
+            def execute():
+                try:
+                    result = pk.Task().update_packages_sync([p.get_id() for p in packages],
+                                                           None, progress, None)
+                    check_result(result)
+                    installer._apt.sync_cache_installed_states()
+                    self._run_autoremove(start_flatpaks)
+                except Exception as error:
+                    GLib.idle_add(apt_failed, error)
+
+            threading.Thread(target=execute, daemon=True).start()
+
+        threading.Thread(target=resolve, daemon=True).start()
+
+    def mark_current(self, job, package):
+        if not self.operations.jobs or self.operations.jobs[0] is not job:
+            return
+        for info in job.packages:
+            if package in (info.name, info.refid):
+                if job.current != info:
+                    job.current = info
+                    if self.current_category == self.active_tasks_category:
+                        for tile in self.category_tiles:
+                            self.mark_activity_tile(tile)
+                break
+
+    def mark_activity_tile(self, tile):
+        current = self.operations.jobs[0].current
+        active = current is not None and tile.pkginfo.pkg_hash == current.pkg_hash
+        tile.installed_mark.set_from_icon_name(
+            "media-playback-start-symbolic" if active else "appointment-soon-symbolic",
+            Gtk.IconSize.MENU)
+        tile.installed_mark.set_tooltip_text(_("In progress") if active else _("Queued"))
+        tile.installed_mark.show()
 
     def _run_autoremove(self, finished_callback=None):
         """Remove automatically installed packages that are no longer needed.
@@ -2235,130 +2284,9 @@ class Application(Gtk.Application):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_fp_update_info_ready(self, task):
-        """Flatpak updates are ready - confirm the changes, then execute."""
-        task.parent_window = self.main_window
-
-        if task.info_ready_status != task.STATUS_OK:
-            self._on_fp_update_skipped(task)
-            return
-
-        # Same confirmation dialog the system packages use (installs, upgrades,
-        # removals and disk usage).
-        if not self.installer.confirm_task(task):
-            self._on_fp_update_skipped(task)
-            return
-
-        self.installer.execute_task(task)
-
-    def _on_fp_update_skipped(self, task):
-        if task.error_message:
-            dialogs.show_error(task.error_message, self.main_window)
-
-        callback = getattr(self, "_fp_update_done_cb", None)
-        self._fp_update_done_cb = None
-        if callback is not None:
-            callback(task)
-
     def _on_upgrade_progress(self, pkginfo, progress, estimating, status_text=None):
         if not estimating and progress > 0:
             GLib.idle_add(XApp.set_window_progress, self.main_window, int(progress))
-
-    def _on_upgrade_all_done(self, task=None):
-        self._pending_apt_pkginfos = []
-        XApp.set_window_progress(self.main_window, 0)
-        self.active_tasks_button.hide()
-        self.active_tasks_spinner.stop()
-        self.update_button.show()
-        self._refresh_update_button_state()
-        self.refresh_cache()
-        return False
-
-    def on_single_update_clicked(self, button):
-        self.update_single_package(self.current_pkginfo)
-
-    def update_single_package(self, pkginfo):
-        """Update only the given package (APT through PackageKit, or Flatpak)."""
-        if pkginfo is None:
-            return
-
-        if pkginfo.pkg_hash.startswith("f"):
-            self._update_single_flatpak(pkginfo)
-        else:
-            self._update_single_apt(pkginfo)
-
-    def _update_single_flatpak(self, pkginfo):
-        self.active_tasks_button.show()
-        self.active_tasks_spinner.start()
-
-        def info_ready(task):
-            task.parent_window = self.main_window
-
-            if task.info_ready_status != task.STATUS_OK:
-                self._on_single_update_failed(task)
-                return
-
-            # Same confirmation window as the system packages.
-            if not self.installer.confirm_task(task):
-                self._on_upgrade_all_done()
-                return
-
-            self.installer.execute_task(task)
-
-        def info_error(task):
-            self._on_single_update_failed(task)
-
-        self.installer.select_flatpak_updates([pkginfo.refid],
-                                              info_ready, info_error,
-                                              self._on_upgrade_all_done,
-                                              self.on_installer_progress)
-
-    def _update_single_apt(self, pkginfo):
-        name = pkginfo.name.split(":")[0]
-
-        self.active_tasks_button.show()
-        self.active_tasks_spinner.start()
-
-        def _worker():
-            pk_pkgs = []
-            try:
-                from gi.repository import PackageKitGlib as pk
-                client = pk.Task()
-                res = client.get_updates_sync(pk.FilterEnum.NONE, None, lambda *a: None, None)
-                for pkg in res.get_package_sack().get_array():
-                    if pkg.get_name() == name:
-                        pk_pkgs.append(pkg)
-            except Exception as e:
-                print("MintInstall: PackageKit single update error:", e)
-
-            GLib.idle_add(self._on_pk_single_ready, pkginfo, pk_pkgs)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_pk_single_ready(self, pkginfo, pk_pkgs):
-        if not pk_pkgs:
-            # The update is gone (already applied, or no longer offered).
-            self.active_tasks_button.hide()
-            self.active_tasks_spinner.stop()
-            self.update_button.show()
-            self._refresh_update_button_state()
-            return False
-
-        # Same confirmation window the system packages show for installs and upgrades.
-        if not self.confirm_package_changes([p.get_name() for p in pk_pkgs]):
-            self._on_upgrade_all_done()
-            return False
-
-        def _done(task=None):
-            self._run_autoremove(self._on_upgrade_all_done)
-
-        self._execute_apt_updates(pk_pkgs, _done)
-        return False
-
-    def _on_single_update_failed(self, task):
-        if task.error_message:
-            dialogs.show_error(task.error_message, self.main_window)
-        self._on_upgrade_all_done()
 
     def on_appstream_changed(self, installer):
         for tile in self.picks_tiles:
@@ -2373,8 +2301,9 @@ class Application(Gtk.Application):
 
             self.apply_aliases()
 
-            self.review_cache = reviews.ReviewCache()
-            self.review_cache.connect("reviews-updated", self.load_landing_apps)
+            if self.review_cache is None:
+                self.review_cache = reviews.ReviewCache()
+                self.review_cache.connect("reviews-updated", self.load_landing_apps)
             self.load_landing_apps()
             self.load_categories_on_landing()
 
@@ -2683,7 +2612,7 @@ class Application(Gtk.Application):
                 if info.name != self.banner_app_name and info.name not in self.featured_app_names:
                     if info.get_icon(imaging.FEATURED_ICON_SIZE) is not None:
                         apps.append(info)
-        apps = self.sort_packages(apps, attrgetter("installed", "score_desc", "name"))
+        apps = self.sort_packages(apps, attrgetter("installed", "score_desc", "name"), check_installed=True)
         apps = apps[0:30]
         random.shuffle(apps)
 
@@ -2850,13 +2779,22 @@ class Application(Gtk.Application):
 
         self.subsearch_toggle.set_sensitive(sensitive)
 
+    def refresh_if_pending(self):
+        if self.refresh_pending and not self.operations.jobs:
+            self.stop_progress_pulse()
+            self.refresh_cache()
+
     def update_activity_widgets(self):
-        num_tasks = self.installer.get_task_count()
+        num_tasks = len(self.operations.jobs)
+        if not num_tasks and self.refresh_pending:
+            GLib.idle_add(self.refresh_if_pending)
 
         if num_tasks > 0:
             self.active_tasks_button.show()
 
-            text = gettext.ngettext("%d task running", "%d tasks running", num_tasks) % num_tasks
+            count = len(self.operations.packages())
+            text = gettext.ngettext("%d package in progress or queued",
+                                    "%d packages in progress or queued", count) % count
 
             self.active_tasks_button.set_tooltip_text(text)
             self.active_tasks_spinner.start()
@@ -3073,7 +3011,7 @@ class Application(Gtk.Application):
             if url is not None:
                 return url
         except GLib.Error as e:
-            print("Could not retrieve source metadata for screenshot (%s): %s" % (ss_path, e.message))
+            print("Could not retrieve source metadata for screenshot (%s): %s" % (screenshot.path, e.message))
 
         return None
 
@@ -3240,17 +3178,14 @@ class Application(Gtk.Application):
             return 1
         self.locale = "C"
 
-        self.installer = installer.Installer()
+        self.installer = CatalogInstaller()
 
-        from mintcommon.installer import cache
-
-        self.installer.cache = cache.PkgCache(None, None, self.installer.have_flatpak)
-        self.installer.cache._generate_cache_thread()
+        self.installer.cache = PackageIndex(None, have_flatpak=self.installer.have_flatpak)
+        self.installer.cache.force_new_cache()
 
         self.installer.backend_table = {}
 
         self.installer.initialize_appstream()
-        self.installer.generate_uncached_pkginfos()
 
         self.add_categories()
         self.process_matching_packages()
@@ -3290,7 +3225,7 @@ class Application(Gtk.Application):
         return 0
 
     def close_application(self, window, event=None):
-        if self.installer.is_busy():
+        if self.operations.jobs or self.installer.is_busy():
             dialog = Gtk.MessageDialog(self.main_window,
                                        Gtk.DialogFlags.MODAL,
                                        Gtk.MessageType.WARNING,
@@ -3317,14 +3252,48 @@ class Application(Gtk.Application):
             self.show_package(self.current_pkginfo, self.previous_page)
             return
 
-        if not self.installer.confirm_task(task):
-            return
+        if self.queue_task(task):
+            self.current_task = None
+            self.task_cancellable = None
+            self.action_button.set_sensitive(False)
+            self.action_button.set_label(_("Queued"))
 
-        self.on_installer_progress(task.pkginfo, 0, True)
+    def queue_task(self, task):
+        if task.info_ready_status != task.STATUS_OK or self.operations.contains(task.pkginfo.pkg_hash):
+            return False
+        if self.download_blocked(task.download_size > 0) or not self.confirm_changes(changes_for(task), task):
+            if task.pkginfo != self.current_pkginfo:
+                self.installer.cancel_task(task)
+            return False
 
-        self.installer.execute_task(task)
+        def start(job, done):
+            callback = task.client_finished_cb
 
-        self.update_activity_widgets()
+            def finished(result):
+                done()
+                callback(result)
+
+            task.client_finished_cb = finished
+            if self.download_blocked(task.download_size > 0):
+                task.client_finished_cb = None
+                self.installer.cancel_task(task)
+                done()
+                if self.current_pkginfo == task.pkginfo:
+                    self.show_package(task.pkginfo, self.previous_page)
+                else:
+                    callback(task)
+                return
+            if self.current_pkginfo == task.pkginfo:
+                self.on_installer_progress(task.pkginfo, 0, True)
+            try:
+                self.installer.execute_task(task)
+            except Exception:
+                task.client_finished_cb = None
+                self.installer.cancel_task(task)
+                self.installer._task_error(task)
+                raise
+
+        return self.operations.add([task.pkginfo], start)
 
     def on_launch_button_clicked(self, button, task):
         if task.exec_string is not None:
@@ -3512,6 +3481,12 @@ class Application(Gtk.Application):
 
         if self.install_on_startup_file is not None:
             self.handle_command_line_install(self.install_on_startup_file)
+            self.install_on_startup_file = None
+
+        missing = set(self.installer.cache.missing) - self.checked_remotes
+        if missing and networking_available():
+            self.checked_remotes.update(missing)
+            self.installer.refresh_remotes(missing, self.refresh_cache)
 
         return False
 
@@ -3616,39 +3591,41 @@ class Application(Gtk.Application):
         self.show_active_tasks()
 
     def show_active_tasks(self):
+        self.discard_preview()
         self.current_pkginfo = None
 
-        pkginfos = [p for p in self.installer.get_active_pkginfos() if p is not None]
-
-        # Add the pkginfos of the APT updates (pkginfo=None in the task, kept separately)
-        pending_apt = getattr(self, "_pending_apt_pkginfos", [])
-        for info in pending_apt:
-            if info not in pkginfos:
-                pkginfos.append(info)
-
-        self.active_tasks_category.pkginfos = pkginfos
+        self.active_tasks_category.pkginfos = self.operations.packages()
 
         self.show_category(self.active_tasks_category)
 
     def on_back_button_clicked(self, button):
         self.go_back_action()
 
+    def discard_preview(self):
+        # A preview belongs to the details page. Once queued, the job owns it.
+        if (self.current_task and not self.operations.contains(self.current_task.pkginfo.pkg_hash)
+                and not self.installer.task_running(self.current_task)):
+            self.current_task.client_finished_cb = None
+            self.installer.cancel_task(self.current_task)
+        elif self.task_cancellable and not (self.current_pkginfo and
+                                           self.operations.contains(self.current_pkginfo.pkg_hash)):
+            self.task_cancellable.cancel()
+        self.current_task = None
+        self.task_cancellable = None
+
     def go_back_action(self):
         XApp.set_window_progress(self.main_window, 0)
         self.stop_progress_pulse()
 
-        # If we're still loading details (and simulating), there's no task yet,
-        # but we can cancel it via cancellable the installer gave us initially.
-        if self.task_cancellable is not None:
-            self.task_cancellable.cancel()
-            self.task_cancellable = None
+        if self.addons_cancellable is not None:
+            self.addons_cancellable.cancel()
+            self.addons_cancellable = None
+            self.addons_spinner.stop()
 
-        # If we have a task, we're viewing a package and it's been 'loaded' fully.
-        # Cancel it directly.
-        elif self.current_task:
-            if not self.installer.task_running(self.current_task):
-                self.installer.cancel_task(self.current_task)
-            self.current_task = None
+        self.discard_preview()
+        if self.search_idle_timer > 0:
+            GLib.source_remove(self.search_idle_timer)
+            self.search_idle_timer = 0
 
         if self.page_stack.get_visible_child_name() in (self.PAGE_PREFS, self.PAGE_SOURCES):
             self.search_tool_item.set_sensitive(True)
@@ -3797,13 +3774,7 @@ class Application(Gtk.Application):
         package_type_preference = self.settings.get_string(prefs.PACKAGE_TYPE_PREFERENCE)
         hidden_packages = set()
 
-        def idle_search_one_package(pkginfos):
-            try:
-                pkginfo = pkginfos.pop(0)
-            except IndexError:
-                self.search_idle_timer = 0
-                return False
-
+        def check_match(pkginfo):
             flatpak = pkginfo.pkg_hash.startswith("f")
             is_match = False
 
@@ -3833,7 +3804,7 @@ class Application(Gtk.Application):
                     is_match = True
                     pkginfo.search_tier = 100
                     break
-                if(search_in_description and termsUpper in self.installer.get_description(pkginfo).upper()):
+                if(search_in_description and termsUpper in self.installer.get_description(pkginfo, for_search=True).upper()):
                     is_match = True
                     pkginfo.search_tier = 200
                     break
@@ -3846,9 +3817,16 @@ class Application(Gtk.Application):
                 elif package_type_preference == prefs.PACKAGE_TYPE_PREFERENCE_FLATPAK and flatpak:
                     hidden_packages.add(DEB_EQUIVS.get(pkginfo.name))
 
-            # Repeat until empty
-            if len(pkginfos) > 0:
-                return True
+        packages = iter(tuple(listing))
+
+        def search_batch():
+            # Yield regularly so typing and cancelling stay responsive even
+            # with full description search enabled.
+            deadline = time.monotonic() + 0.005
+            for pkginfo in packages:
+                check_match(pkginfo)
+                if time.monotonic() >= deadline:
+                    return True
 
             self.search_idle_timer = 0
 
@@ -3859,10 +3837,10 @@ class Application(Gtk.Application):
             else:
                 results = searched_packages
 
-            GLib.idle_add(self.on_search_results_complete, results)
+            self.on_search_results_complete(results)
             return False
 
-        self.search_idle_timer = GLib.idle_add(idle_search_one_package, list(listing))
+        self.search_idle_timer = GLib.idle_add(search_batch)
 
     def on_search_results_complete(self, results):
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
@@ -3909,9 +3887,9 @@ class Application(Gtk.Application):
             return (string)
 
     @print_timing
-    def sort_packages(self, pkgs, key_func):
+    def sort_packages(self, pkgs, key_func, check_installed=False):
         sort_pkgs = []
-        installed_hashes = self.get_installed_package_hashes()
+        installed_hashes = set(self.get_installed_package_hashes()) if check_installed else set()
 
         for pkg in pkgs:
             sort_pkg = SortPackage(pkg)
@@ -3960,7 +3938,9 @@ class Application(Gtk.Application):
         else:
             self.app_list_stack.set_visible_child_name("results")
 
-        if self.current_category == self.installed_category:
+        if self.current_category == self.active_tasks_category:
+            apps = list(pkginfos)
+        elif self.current_category == self.installed_category:
             # Installed category we want to show all apps even if they're 'unverified'.
             # Keep a single entry per package, and put apps with a pending update first.
             unique = []
@@ -4023,6 +4003,8 @@ class Application(Gtk.Application):
 
         tile = PackageTile(pkginfo, self.installer, show_package_type=True, review_info=review_info,
                            upgradable=self._is_pkginfo_upgradable(pkginfo))
+        if self.current_category == self.active_tasks_category and self.operations.jobs:
+            self.mark_activity_tile(tile)
         self.flowbox_applications.insert(tile, -1)
         self.category_tiles.append(tile)
 
@@ -4049,6 +4031,7 @@ class Application(Gtk.Application):
 
     @print_timing
     def show_package(self, pkginfo, previous_page):
+        self.discard_preview()
         self.page_stack.set_visible_child_name(self.PAGE_DETAILS)
         self.stop_slideshow_timer()
         self.builder.get_object("details_notebook").set_current_page(0)
@@ -4182,18 +4165,6 @@ class Application(Gtk.Application):
 
         description = self.installer.get_description(pkginfo)
 
-        if self.settings.get_boolean(prefs.HAMONIKR_SCREENSHOTS):
-            try:
-                from bs4 import BeautifulSoup
-                hamonikrpkgname = pkginfo.name.replace("-","_")
-                page = BeautifulSoup(urllib.request.urlopen("https://hamonikr.org/%s" % hamonikrpkgname, timeout=5), "lxml")
-                texts = page.find("div","xe_content")
-                text = texts.get_text()
-                if text is not None:
-                    description = text
-            except Exception as e:
-                pass
-
         app_description = self.builder.get_object("application_description")
 
         if description not in (None, ''):
@@ -4299,6 +4270,17 @@ class Application(Gtk.Application):
         self.screenshot_stack.show_all()
         self.screenshot_stack.grab_focus()
 
+        if self.operations.contains(pkginfo.pkg_hash):
+            self.single_update_button.hide()
+            self.action_button.set_label(_("Queued"))
+            self.action_button.set_sensitive(False)
+            self.launch_button.hide()
+            self.builder.get_object("notebook_progress").set_current_page(self.ACTION_TAB)
+            if self.operations.jobs[0].current == pkginfo:
+                self.on_installer_progress(pkginfo, 0, True)
+            self.populate_addons(pkginfo)
+            return
+
         # Call the installer to get the rest of the information
         self.task_cancellable = self.installer.select_pkginfo(pkginfo,
                                                               self.on_installer_info_ready, self.on_installer_info_error,
@@ -4338,13 +4320,11 @@ class Application(Gtk.Application):
         self.on_installer_info_ready(task)
 
     def on_installer_info_ready(self, task):
+        pkginfo = task.pkginfo
+        if pkginfo != self.current_pkginfo or task.cancellable.is_cancelled():
+            return
         self.current_task = task
         self.task_cancellable = None
-
-        pkginfo = task.pkginfo
-
-        if pkginfo != self.current_pkginfo and (not self.installer.task_running(task)):
-            return
 
         if self.installer.task_running(task):
             self.builder.get_object("notebook_progress").set_current_page(self.PROGRESS_TAB)
@@ -4422,6 +4402,11 @@ class Application(Gtk.Application):
                       and self.installer.pkginfo_is_installed(pkginfo)
                       and self._is_pkginfo_upgradable(pkginfo))
         self.single_update_button.set_visible(has_update)
+        queued = self.operations.contains(pkginfo.pkg_hash)
+        self.single_update_button.set_sensitive(not queued)
+        if queued:
+            self.action_button.set_sensitive(False)
+            self.action_button.set_label(_("Queued"))
 
         try:
             self.builder.get_object("application_remote").set_label(self.flatpak_remote_categories[task.remote].name)
@@ -4532,28 +4517,54 @@ class Application(Gtk.Application):
         self.launch_button.set_visible(exec_string is not None and not has_update)
 
     def populate_addons(self, pkginfo):
+        if self.addons_cancellable is not None:
+            self.addons_cancellable.cancel()
+        self.addons_cancellable = Gio.Cancellable()
+
         for row in self.addons_listbox.get_children():
             row.destroy()
 
+        self.addons_content.hide()
+        self.addons_spinner.show()
+        self.addons_spinner.start()
+        self.addons_page.show()
+
+        thread = threading.Thread(
+            target=self._populate_addons_thread,
+            args=(pkginfo, self.addons_cancellable),
+            daemon=True,
+        )
+        thread.start()
+
+    def _populate_addons_thread(self, pkginfo, cancellable):
         addons = self.installer.get_addons(pkginfo)
-        if addons is None:
-            self.builder.get_object("addons_page").hide()
-            return
+        if addons:
+            addons.sort(key=lambda a: a.get_display_name().casefold())
+        GLib.idle_add(self._populate_addons_finished, pkginfo, addons, cancellable)
+
+    def _populate_addons_finished(self, pkginfo, addons, cancellable):
+        if cancellable.is_cancelled():
+            return False
+
+        self.addons_spinner.stop()
+        self.addons_spinner.hide()
+
+        if not addons:
+            self.addons_page.hide()
+            return False
 
         name_size_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
         button_size_group = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
-        first = True
         for addon in addons:
-            print("Discovered addon: %s" % addon.name)
-            first = False
-
             row = FlatpakAddonRow(self, pkginfo, addon, name_size_group, button_size_group)
             self.addons_listbox.insert(row, -1)
-            self.builder.get_object("addons_page").show_all()
+
+        self.addons_content.show_all()
+        return False
 
     def on_installer_progress(self, pkginfo, progress, estimating, status_text=None):
-        if self.current_pkginfo is not None and self.current_pkginfo.name == pkginfo.name:
+        if self.current_pkginfo is not None and self.current_pkginfo.pkg_hash == pkginfo.pkg_hash:
             self.builder.get_object("notebook_progress").set_current_page(self.PROGRESS_TAB)
 
             if estimating:
@@ -4566,7 +4577,9 @@ class Application(Gtk.Application):
                 self.progress_label.tick()
 
     def on_installer_finished(self, task):
-        if self.current_pkginfo is not None and self.current_pkginfo.name == task.pkginfo.name:
+        if task.cancellable.is_cancelled():
+            return
+        if self.current_pkginfo is not None and self.current_pkginfo.pkg_hash == task.pkginfo.pkg_hash:
             self.stop_progress_pulse()
 
             self.builder.get_object("notebook_progress").set_current_page(self.ACTION_TAB)
@@ -4644,8 +4657,12 @@ class DottedProgressLabel(Gtk.Fixed):
         self.move(self.label, x_offset, 0)
 
 if __name__ == "__main__":
-    os.system("mkdir -p %s" % imaging.SCREENSHOT_DIR)
+    try:
+        xapp.os.add_network_proxy_to_env()
+    except Exception as e:
+        print("Network proxy support unavailable: %s", str(e))
 
+    os.system("mkdir -p %s" % imaging.SCREENSHOT_DIR)
     if os.environ.get("RAYON_NUM_THREADS") is None:
         os.environ["RAYON_NUM_THREADS"] = "2"
 

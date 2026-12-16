@@ -1,3 +1,31 @@
+mintinstallpp (8.4.6-b1ack) zena; urgency=medium
+
+  [ B1ackOS ]
+  * Speed up the first search by reusing APT summaries already read at
+    startup, processing matches in short batches and skipping unnecessary
+    installed-package scans when sorting results.
+  * Show local deb contents as an expanded tree with DEBIAN first,
+    followed by the top-level payload directories and files. Open control
+    files as read-only text.
+  * Integrate mintinstall 8.4.1 through 8.4.6. Keep B1ackOS software
+    sources, AppStream and local file handling, updates and screenshot
+    priority. Import the upstream search, reviews, proxy, HiDPI, startup,
+    Flatpak link, add-on, Debian screenshot and translation changes.
+  * Restore executable permissions on the launchers and software sources
+    helper so the packaged commands can run.
+  * Use one changes dialog for installs, removals and updates, including
+    mixed APT and Flatpak updates. Skip it for a single package.
+  * Check local deb transactions with APT and warn offline when additional
+    archives need to be downloaded.
+  * Read the system APT cache and Flatpak AppStream metadata directly
+    instead of reading or writing a separate package catalog on disk.
+  * Queue package operations, including local files and single or bulk
+    updates. Show waiting packages and mark the current one in the task list.
+  * Update the upstream APT/Flatpak mappings and add 103 more matches
+    from B1ackOS, Debian Sid and Deb Multimedia for source switching.
+
+ -- B1ackOS <support@b1ack.net>  Wed, 16 Dec 2026 04:38:00 +0400
+
 mintinstallpp (8.4.0-b1ack.2) zena; urgency=medium
 
   [ B1ackOS ]
