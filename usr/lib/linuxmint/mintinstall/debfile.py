@@ -324,38 +324,6 @@ def is_newer(version, installed_version):
     return result.returncode == 0
 
 
-def _run_apt(arguments):
-    env = os.environ.copy()
-    env["DEBIAN_FRONTEND"] = "noninteractive"
-
-    try:
-        process = subprocess.Popen(["pkexec", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get"] + arguments,
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, env=env)
-        output = process.communicate()[0].decode("utf-8", errors="replace")
-        return process.returncode, output
-    except OSError as e:
-        return -1, str(e)
-
-
-def install(path):
-    """Install or update a local .deb through apt.
-
-    Blocks until apt finishes, so call it from a worker thread.
-    Returns (returncode, combined_output).
-    """
-    return _run_apt(["install", "-y", path])
-
-
-def remove(package):
-    """Remove the installed package through apt.
-
-    Blocks until apt finishes, so call it from a worker thread.
-    Returns (returncode, combined_output).
-    """
-    return _run_apt(["remove", "-y", package])
-
-
 def plan_action(path, package, remove=False):
     """Simulate the same apt-get action and check which archives need fetching."""
     args = ["remove", package] if remove else ["install", path]

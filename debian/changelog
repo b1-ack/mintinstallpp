@@ -1,6 +1,12 @@
 mintinstallpp (8.4.6-b1ack) zena; urgency=medium
 
   [ B1ackOS ]
+  * Share one pkexec worker across APT installs, removals, updates and
+    local deb actions until the queue drains. Keep Flatpak operations in
+    the user process and serialize them with system package changes.
+  * Continue queued work in the background when the window closes. After
+    reopening, authorize new system changes immediately in a separate
+    worker and wait for earlier work to finish before executing them.
   * Speed up the first search by reusing APT summaries already read at
     startup, processing matches in short batches and skipping unnecessary
     installed-package scans when sorting results.

@@ -1,11 +1,14 @@
 from collections import deque
 from dataclasses import dataclass
 
+from apt_session import AptSession
+
 
 @dataclass
 class Operation:
     packages: list
     start: object
+    session: AptSession
     current: object = None
 
 
@@ -15,6 +18,12 @@ class OperationQueue:
         self.jobs = deque()
         self.changed = changed
         self.failed = failed
+        self.previous_exit = None
+        self.session = None
+
+    def detach(self):
+        """Outstanding jobs retain their session. New submissions start another."""
+        self.session = None
 
     def packages(self):
         return [pkg for job in self.jobs for pkg in job.packages]
@@ -25,7 +34,15 @@ class OperationQueue:
     def add(self, packages, start):
         if any(self.contains(pkg.pkg_hash) for pkg in packages):
             return False
-        self.jobs.append(Operation(packages, start))
+        if self.session is None:
+            self.session = AptSession(self.previous_exit)
+        if any(pkg.pkg_hash.startswith("apt:") for pkg in packages):
+            try:
+                self.session.authorize()
+            except OSError as error:
+                self.failed(error)
+                return False
+        self.jobs.append(Operation(packages, start, self.session))
         if len(self.jobs) == 1:
             self._start()
         else:
@@ -40,6 +57,12 @@ class OperationQueue:
         def done():
             if self.jobs and self.jobs[0] is job:
                 self.jobs.popleft()
+                if not self.jobs or self.jobs[0].session is not job.session:
+                    if self.session is job.session:
+                        self.detach()
+                    self.previous_exit = job.session.close()
+                    if self.jobs:
+                        self.jobs[0].session.previous = self.previous_exit
                 if self.jobs:
                     self._start()
                 else:

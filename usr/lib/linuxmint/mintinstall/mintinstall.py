@@ -39,6 +39,7 @@ import reviews
 import housekeeping
 import debfile
 from operations import OperationQueue, changes_for
+from apt_session import AuthorizationCancelled
 from package_catalog import CatalogInstaller, PackageIndex
 from mintcommon.installer.pkgInfo import AptPkgInfo
 import appstreamfile
@@ -686,6 +687,7 @@ class Application(Gtk.Application):
                                          lambda error: dialogs.show_error(str(error), self.main_window))
         self.refresh_pending = False
         self.checked_remotes = set()
+        self.background = False
         self.installer.connect("appstream-changed", self.on_appstream_changed)
         self.task_cancellable = None
         self.addons_cancellable = None
@@ -743,6 +745,7 @@ class Application(Gtk.Application):
 
             self.installer.init(self.on_installer_ready)
 
+        self.background = False
         self.main_window.present()
 
     def do_command_line(self, command_line, data=None):
@@ -1479,15 +1482,19 @@ class Application(Gtk.Application):
                         self.refresh_deb_state()
                     else:
                         self.on_deb_action_finished(remove, update, code, output)
-                elif code:
+                elif code and code != 126:
                     dialogs.show_error(output, self.main_window)
 
             def execute():
                 try:
-                    result = debfile.remove(name) if remove else debfile.install(path)
-                    if result[0] == 0:
-                        installer._apt.sync_cache_installed_states()
-                    GLib.idle_add(finish, *result)
+                    if remove:
+                        job.session.run("deb-remove", [name])
+                    else:
+                        job.session.run("deb-install", [os.path.abspath(path)])
+                    installer._apt.sync_cache_installed_states()
+                    GLib.idle_add(finish, 0)
+                except AuthorizationCancelled:
+                    GLib.idle_add(finish, 126)
                 except Exception as error:
                     GLib.idle_add(finish, -1, str(error))
 
@@ -1509,7 +1516,9 @@ class Application(Gtk.Application):
 
             threading.Thread(target=prepare, daemon=True).start()
 
-        self.operations.add([self.apt_info(name)], start)
+        if not self.operations.add([self.apt_info(name)], start):
+            self.deb_status_label.hide()
+            self.refresh_deb_state()
 
     def on_deb_action_finished(self, remove, update, returncode, output):
         self.deb_spinner.stop()
@@ -2075,7 +2084,9 @@ class Application(Gtk.Application):
                 self.discard_preview()
                 self.action_button.set_sensitive(False)
                 self.single_update_button.set_sensitive(False)
-            self.operations.add(packages, lambda job, done: self.prepare_updates(job, done, True))
+            if not self.operations.add(packages, lambda job, done: self.prepare_updates(job, done, True)):
+                if self.current_pkginfo in packages:
+                    self.show_package(self.current_pkginfo, self.previous_page)
 
     def on_single_update_clicked(self, button):
         self.update_single_package(self.current_pkginfo)
@@ -2083,9 +2094,11 @@ class Application(Gtk.Application):
     def update_single_package(self, pkginfo):
         if pkginfo and not self.operations.contains(pkginfo.pkg_hash):
             self.discard_preview()
-            self.operations.add([pkginfo], self.prepare_updates)
-            self.single_update_button.set_sensitive(False)
-            self.action_button.set_sensitive(False)
+            if self.operations.add([pkginfo], self.prepare_updates):
+                self.single_update_button.set_sensitive(False)
+                self.action_button.set_sensitive(False)
+            else:
+                self.show_package(pkginfo, self.previous_page)
 
     def prepare_updates(self, job, done, bulk=False):
         """Resolve updates at the head of the queue, then confirm both backends once."""
@@ -2201,24 +2214,26 @@ class Application(Gtk.Application):
             job.current = job.packages[0]
             self.update_activity_widgets()
 
-            def progress(info, kind, data):
-                if kind == pk.ProgressType.PACKAGE_ID and info.get_package_id():
-                    GLib.idle_add(self.mark_current, job, info.get_package_id().split(";")[0])
-                elif kind == pk.ProgressType.PERCENTAGE:
-                    GLib.idle_add(self._on_upgrade_progress, None, info.get_percentage(), False)
+            def progress(package_id, percentage):
+                if package_id:
+                    GLib.idle_add(self.mark_current, job, package_id.split(";")[0])
+                if 0 <= percentage <= 100:
+                    GLib.idle_add(self._on_upgrade_progress, None, percentage, False)
 
             def apt_failed(error):
                 if fp_task:
                     fp_task.cancel()
-                fail(error)
+                if isinstance(error, AuthorizationCancelled):
+                    finish()
+                else:
+                    fail(error)
 
             def execute():
                 try:
-                    result = pk.Task().update_packages_sync([p.get_id() for p in packages],
-                                                           None, progress, None)
-                    check_result(result)
+                    job.session.run("update", [p.get_id() for p in packages], progress)
+                    self._run_autoremove(job.session)
                     installer._apt.sync_cache_installed_states()
-                    self._run_autoremove(start_flatpaks)
+                    GLib.idle_add(start_flatpaks)
                 except Exception as error:
                     GLib.idle_add(apt_failed, error)
 
@@ -2247,42 +2262,22 @@ class Application(Gtk.Application):
         tile.installed_mark.set_tooltip_text(_("In progress") if active else _("Queued"))
         tile.installed_mark.show()
 
-    def _run_autoremove(self, finished_callback=None):
-        """Remove automatically installed packages that are no longer needed.
-
-        This is the PackageKit equivalent of 'apt autoremove -y': the list of
-        unused packages is read from the APT cache (libapt decides what is
-        garbage), and PackageKit performs the removal.  Failures are ignored.
-        """
-        def _worker():
-            names = []
-            try:
-                import apt as _apt_mod
-                cache = _apt_mod.Cache()
-                names = [pkg.name for pkg in cache
-                         if pkg.is_installed and pkg.is_auto_removable]
-            except Exception as e:
-                print("MintInstall: could not compute autoremove packages:", e)
-
+    def _run_autoremove(self, session):
+        """Best-effort cleanup in the update worker, before releasing the queue."""
+        try:
+            import apt
+            from gi.repository import PackageKitGlib as pk
+            names = {pkg.name for pkg in apt.Cache()
+                     if pkg.is_installed and pkg.is_auto_removable}
             if names:
-                try:
-                    from gi.repository import PackageKitGlib as pk
-                    client = pk.Task()
-                    resolved = client.resolve_sync(pk.FilterEnum.INSTALLED, names,
-                                                   None, lambda *a: None, None)
-                    ids = [pkg.get_id() for pkg in resolved.get_package_array()
-                           if pkg.get_name() in names]
-                    if ids:
-                        print("MintInstall: autoremove: %s" % ", ".join(sorted(names)))
-                        client.remove_packages_sync(ids, True, True,
-                                                    None, lambda *a: None, None)
-                except Exception as e:
-                    print("MintInstall: autoremove failed, continuing:", e)
-
-            if finished_callback is not None:
-                GLib.idle_add(finished_callback)
-
-        threading.Thread(target=_worker, daemon=True).start()
+                resolved = pk.Task().resolve_sync(pk.FilterEnum.INSTALLED, sorted(names),
+                                                  None, lambda *args: None, None)
+                ids = [pkg.get_id() for pkg in resolved.get_package_array()
+                       if pkg.get_name() in names]
+                if ids:
+                    session.run("remove", ids)
+        except Exception as error:
+            print("MintInstall: autoremove failed, continuing:", error)
 
     def _on_upgrade_progress(self, pkginfo, progress, estimating, status_text=None):
         if not estimating and progress > 0:
@@ -2786,8 +2781,11 @@ class Application(Gtk.Application):
 
     def update_activity_widgets(self):
         num_tasks = len(self.operations.jobs)
-        if not num_tasks and self.refresh_pending:
-            GLib.idle_add(self.refresh_if_pending)
+        if not num_tasks:
+            if self.background:
+                GLib.idle_add(self.quit_if_background)
+            elif self.refresh_pending:
+                GLib.idle_add(self.refresh_if_pending)
 
         if num_tasks > 0:
             self.active_tasks_button.show()
@@ -3224,17 +3222,24 @@ class Application(Gtk.Application):
 
         return 0
 
+    def quit_if_background(self):
+        if self.background and not self.operations.jobs:
+            self.close_application(self.main_window)
+        return False
+
     def close_application(self, window, event=None):
-        if self.operations.jobs or self.installer.is_busy():
-            dialog = Gtk.MessageDialog(self.main_window,
-                                       Gtk.DialogFlags.MODAL,
-                                       Gtk.MessageType.WARNING,
-                                       Gtk.ButtonsType.YES_NO,
-                                       _("There are currently active operations.\nAre you sure you want to quit?"))
-            res = dialog.run()
-            dialog.destroy()
-            if res == Gtk.ResponseType.NO:
-                return True
+        if self.operations.jobs:
+            # Keep the registered Gtk.Application alive for the old FIFO.
+            # A later activation may enqueue work, but cannot inherit its pkexec.
+            self.operations.detach()
+            self.background = True
+            if self.page_stack.get_visible_child_name() == self.PAGE_DETAILS:
+                self.show_active_tasks()
+            self.stop_progress_pulse()
+            if self.deb_files_window:
+                self.deb_files_window.hide()
+            window.hide()
+            return True
 
         if self.deb_files_temp_dir is not None:
             shutil.rmtree(self.deb_files_temp_dir, ignore_errors=True)
@@ -3266,6 +3271,9 @@ class Application(Gtk.Application):
                 self.installer.cancel_task(task)
             return False
 
+        if task.pkginfo.pkg_hash.startswith("apt:"):
+            return self.queue_apt_task(task)
+
         def start(job, done):
             callback = task.client_finished_cb
 
@@ -3294,6 +3302,50 @@ class Application(Gtk.Application):
                 raise
 
         return self.operations.add([task.pkginfo], start)
+
+    def queue_apt_task(self, task):
+        """Use mintcommon for the preview and the queue's worker for execution."""
+        from gi.repository import PackageKitGlib as pk
+        info = task.pkginfo
+        package = installer._apt.get_apt_cache()[info.name]
+        package_id = pk.Package.id_build(package.shortname, "", package.architecture(), "")
+        action = task.type
+
+        def start(job, done):
+            def progress(package_id, percentage):
+                if 0 <= percentage <= 100:
+                    GLib.idle_add(self.on_installer_progress, info, percentage, False)
+
+            def finish(error=None):
+                done()
+                if error and not isinstance(error, AuthorizationCancelled):
+                    dialogs.show_error(str(error), self.main_window)
+                self.finish_package_action(info)
+
+            def execute():
+                try:
+                    job.session.run(action, [package_id], progress)
+                    installer._apt.sync_cache_installed_states()
+                except Exception as error:
+                    GLib.idle_add(finish, error)
+                else:
+                    GLib.idle_add(finish)
+
+            if self.download_blocked(task.download_size > 0):
+                GLib.idle_add(finish)
+                return
+            if self.current_pkginfo == info:
+                self.on_installer_progress(info, 0, True)
+            threading.Thread(target=execute, daemon=True).start()
+
+        # Release PackageKit's pending simulation before starting a second
+        # transaction. Its cancellation must not complete the queued job.
+        task.client_finished_cb = None
+        self.installer.cancel_task(task)
+        if self.operations.add([info], start):
+            return True
+        self.show_package(info, self.previous_page)
+        return False
 
     def on_launch_button_clicked(self, button, task):
         if task.exec_string is not None:
@@ -4579,14 +4631,17 @@ class Application(Gtk.Application):
     def on_installer_finished(self, task):
         if task.cancellable.is_cancelled():
             return
-        if self.current_pkginfo is not None and self.current_pkginfo.pkg_hash == task.pkginfo.pkg_hash:
+        self.finish_package_action(task.pkginfo)
+
+    def finish_package_action(self, pkginfo):
+        if self.current_pkginfo is not None and self.current_pkginfo.pkg_hash == pkginfo.pkg_hash:
             self.stop_progress_pulse()
 
             self.builder.get_object("notebook_progress").set_current_page(self.ACTION_TAB)
             self.builder.get_object("application_progress").set_fraction(0 / 100.0)
             XApp.set_window_progress(self.main_window, 0)
 
-        self.update_state(task.pkginfo)
+        self.update_state(pkginfo)
 
     def start_progress_pulse(self):
         if self.installer_pulse_timer > 0:

@@ -14,6 +14,9 @@ from operations import OperationQueue, changes_for
 
 class QueueTests(unittest.TestCase):
     def setUp(self):
+        worker = patch("apt_session.subprocess.Popen")
+        self.spawn = worker.start()
+        self.addCleanup(worker.stop)
         self.events = []
         self.errors = []
         self.queue = OperationQueue(lambda: None, self.errors.append)
@@ -36,6 +39,42 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.events[1][0], self.b)
         self.events[1][1]()
         self.assertFalse(self.queue.jobs)
+
+    def test_reopen_authorizes_immediately_but_runs_later(self):
+        self.queue.add([self.a], self.start)
+        old = self.queue.session
+        self.queue.add([self.b], self.start)
+        self.assertEqual(self.spawn.call_count, 1)
+        self.queue.detach()
+        c = SimpleNamespace(pkg_hash="apt:c")
+        self.queue.add([c], self.start)
+        self.assertEqual(self.spawn.call_count, 2)
+        self.assertEqual(len(self.events), 1)
+        self.assertIsNot(self.queue.session, old)
+        self.events[0][1]()
+        self.assertFalse(old.closed)
+        self.assertEqual(self.events[-1][0], self.b)
+        self.events[1][1]()
+        self.assertTrue(old.closed)
+        self.assertEqual(self.events[-1][0], c)
+        self.events[2][1]()
+        self.queue.add([self.a], self.start)
+        self.assertEqual(self.spawn.call_count, 3)
+        self.events[3][1]()
+
+    def test_flatpak_never_starts_worker(self):
+        self.queue.add([self.b], self.start)
+        self.events[0][1]()
+        self.spawn.assert_not_called()
+
+    def test_two_system_actions_share_worker(self):
+        self.queue.add([self.a], self.start)
+        self.queue.add([SimpleNamespace(pkg_hash="apt:c")], self.start)
+        self.events[0][1]()
+        self.spawn.return_value.stdin.close.assert_not_called()
+        self.events[1][1]()
+        self.spawn.assert_called_once()
+        self.spawn.return_value.stdin.close.assert_called_once()
 
     def test_start_error_advances_queue(self):
         def fail(job, done):
