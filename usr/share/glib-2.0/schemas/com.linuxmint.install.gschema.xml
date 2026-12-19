@@ -31,7 +31,7 @@
         <choice value="apt"/>
         <choice value="flatpak"/>
       </choices>
-      <default>"all"</default>
+      <default>"apt"</default>
       <summary></summary>
       <description></description>
     </key>

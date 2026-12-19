@@ -1,4 +1,4 @@
-mintinstallpp (2026.12.19) zena; urgency=medium
+mintinstallpp (8.4.6-b1ack+2026.12.19) zena; urgency=medium
 
   [ B1ackOS ]
   * Ask for the administrator password only after the user confirms
@@ -18,6 +18,9 @@ mintinstallpp (2026.12.19) zena; urgency=medium
   * Update the application description in mintinstall-kde.desktop.
   * Correct package dependencies by adding python3-requests and
     recommending flathub or flatpak.
+  * Prefer APT in search results and on the home page. When opening
+    an app from the catalog or AppStream, use the installed version
+    and choose APT if both or neither are installed.
 
  -- B1ackOS <support@b1ack.net>  Sat, 19 Dec 2026 20:38:02 +0400
 

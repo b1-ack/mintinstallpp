@@ -1345,7 +1345,7 @@ class Application(Gtk.Application):
             self.finish_loading_visual()
             return
 
-        self.show_package(pkginfo, self.PAGE_LANDING)
+        self.show_preferred_package(pkginfo, self.PAGE_LANDING)
 
     def show_appstream_page(self, path):
         metadata = appstreamfile.read_metadata(path, self.locale)
@@ -1365,7 +1365,7 @@ class Application(Gtk.Application):
         pkginfo = appstreamfile.find_pkginfo(self.installer, metadata)
 
         if pkginfo is not None:
-            self.show_package(pkginfo, self.PAGE_LANDING)
+            self.show_preferred_package(pkginfo, self.PAGE_LANDING)
             return
 
         if not self.can_leave_sources(self.show_appstream_page, path):
@@ -2330,6 +2330,18 @@ class Application(Gtk.Application):
         end_time = time.time()
         print('Mintinstall startup took %0.3f ms' % ((end_time - self.start_time) * 1000.0,))
 
+    def landing_package(self, name):
+        if not name.startswith("flatpak:"):
+            return self.installer.find_pkginfo(name, installer.PKG_TYPE_APT)
+
+        app_id = name.split(":", 1)[1]
+        if app_id in DEB_EQUIVS:
+            apt = self.installer.find_pkginfo(DEB_EQUIVS[app_id], installer.PKG_TYPE_APT)
+            if apt:
+                return apt
+        flatpak = self.installer.find_pkginfo(app_id, installer.PKG_TYPE_FLATPAK)
+        return flatpak if flatpak and flatpak.verified else None
+
     @print_timing
     def load_banner(self):
         """
@@ -2465,25 +2477,14 @@ class Application(Gtk.Application):
             background = app_json["background"]
             color = app_json["text_color"]
 
-            if name in selected_apps:
+            pkginfo = self.landing_package(name)
+            name = name.replace("flatpak:", "", 1)  # Keep the original artwork filename.
+
+            if pkginfo is None or pkginfo.pkg_hash in selected_apps:
                 continue
 
-            # Handle Flatpak and regular applications
-            if name.startswith("flatpak:"):
-                name = name.replace("flatpak:", "")
-                pkginfo = self.installer.find_pkginfo(name, installer.PKG_TYPE_FLATPAK)
-                if pkginfo is None or not pkginfo.verified:
-                    continue
-                is_flatpak = True
-            else:
-                pkginfo = self.installer.find_pkginfo(name, installer.PKG_TYPE_APT)
-                is_flatpak = False
-
-            if pkginfo is None:
-                continue
-
-            # Add application to banner
-            selected_apps.add(name)
+            is_flatpak = pkginfo.pkg_hash.startswith("fp:")
+            selected_apps.add(pkginfo.pkg_hash)
             num_selected += 1
 
             flowbox = Gtk.FlowBox()
@@ -2611,6 +2612,8 @@ class Application(Gtk.Application):
             if info.refid == "" or info.refid.startswith("app"):
                 if not info.verified:
                     continue
+                if info.pkg_hash.startswith("fp:") and self.get_deb_for_flatpak(info):
+                    continue
 
                 if info.name != self.banner_app_name and info.name not in self.featured_app_names:
                     if info.get_icon(imaging.FEATURED_ICON_SIZE) is not None:
@@ -2658,14 +2661,8 @@ class Application(Gtk.Application):
         apps = []
         featured_list = self.file_to_array("/usr/share/linuxmint/mintinstall/categories/picks.list")
         for name in featured_list:
-            if name.startswith("flatpak:"):
-                name = name.replace("flatpak:", "")
-                pkginfo = self.installer.find_pkginfo(name, installer.PKG_TYPE_FLATPAK)
-                if pkginfo is None or not pkginfo.verified:
-                    continue
-            else:
-                pkginfo = self.installer.find_pkginfo(name, installer.PKG_TYPE_APT)
-            if pkginfo is None:
+            pkginfo = self.landing_package(name)
+            if pkginfo is None or pkginfo in apps:
                 continue
             if pkginfo.name == self.banner_app_name:
                 continue
@@ -3959,8 +3956,24 @@ class Application(Gtk.Application):
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
         self.show_packages(results, from_search=True)
 
+    def show_preferred_package(self, pkginfo, previous_page):
+        # Only catalog and AppStream navigation choose a source automatically.
+        if pkginfo.pkg_hash.startswith("fp:"):
+            apt, flatpak = self.get_deb_for_flatpak(pkginfo), pkginfo
+        else:
+            apt, flatpak = pkginfo, self.get_flatpak_for_deb(pkginfo)
+
+        if apt and flatpak:
+            installed = self.installer.pkginfo_is_installed
+            pkginfo = flatpak if installed(flatpak) and not installed(apt) else apt
+        self.show_package(pkginfo, previous_page)
+
     def on_app_row_activated(self, listbox, row, previous_page):
-        self.show_package(row.pkginfo, previous_page)
+        if (self.current_category in (self.installed_category, self.active_tasks_category, self.flatpak_category)
+                or self.current_category in self.flatpak_remote_categories.values()):
+            self.show_package(row.pkginfo, previous_page)
+        else:
+            self.show_preferred_package(row.pkginfo, previous_page)
 
     def on_flowbox_item_clicked(self, tile, data=None):
         # This ties the GtkButton.clicked signal for the Tile class
@@ -3973,7 +3986,7 @@ class Application(Gtk.Application):
     def on_flowbox_child_activated(self, flowbox, child, previous_page):
         flowbox.select_child(child)
 
-        self.show_package(child.pkginfo, previous_page)
+        self.show_preferred_package(child.pkginfo, previous_page)
 
     def navigate_flowbox(self, flowbox, scrolled_window):
         try:
