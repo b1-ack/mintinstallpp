@@ -14,6 +14,9 @@ import json
 import os
 import re
 import subprocess
+import threading
+
+import ppa
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -24,6 +27,7 @@ _ = gettext.gettext
 
 SOURCES_DIR = "/etc/apt/sources.list.d"
 MAIN_LIST = "/etc/apt/sources.list"
+PPA_LIST = os.path.join(SOURCES_DIR, "mintinstall-ppa.list")
 MINTINSTALL_LIST = os.path.join(SOURCES_DIR, "mintinstall.list")
 
 KEYRING_DIRS = [
@@ -176,6 +180,24 @@ def split_words(value):
 _css_provider = None
 
 CSS = b"""
+button.sources-save, button.sources-discard {
+    background-image: none;
+    color: white;
+    text-shadow: none;
+}
+button.sources-save {
+    background-color: #1c64b5;
+    border-color: #164f90;
+}
+button.sources-save:hover { background-color: #2273cc; }
+button.sources-save:active { background-color: #164f90; }
+button.sources-discard {
+    background-color: #c01c28;
+    border-color: #a31520;
+}
+button.sources-discard:hover { background-color: #d12431; }
+button.sources-discard:active { background-color: #a31520; }
+button.sources-save:disabled { opacity: 0.6; }
 .sources-scheme button {
     border-radius: 8px;
     min-height: 22px;
@@ -808,7 +830,7 @@ SOURCE_WRITER = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "mintinstall-sources-writer.py")
 
 
-def write_files_async(files, callback):
+def write_files_async(files, callback, remove_keys=()):
     """Writes sources files, asking for authorization at most once.
 
     `files` is a list of (path, text) pairs.  Writable files are written
@@ -822,7 +844,7 @@ def write_files_async(files, callback):
     for path, text in files:
         data = text.encode("utf-8", "surrogateescape")
 
-        if os.access(path, os.W_OK):
+        if not remove_keys and os.access(path, os.W_OK):
             try:
                 with open(path, "wb") as stream:
                     stream.write(data)
@@ -837,6 +859,7 @@ def write_files_async(files, callback):
         return
 
     request = {
+        "remove_keys": sorted(remove_keys),
         "files": [
             {"path": path, "data": base64.b64encode(data).decode("ascii")}
             for path, data in privileged
@@ -1141,7 +1164,14 @@ class SourceRow(Gtk.Frame):
             self._sync_pair()
 
     def on_address_changed(self, entry):
-        self.source.address = entry.get_text().strip()
+        text = entry.get_text().strip()
+        scheme, separator, address = split_uri(text)
+        if scheme in SCHEMES and separator == "//" and address:
+            self.scheme_combo.set_active_id(scheme)
+            self.source.uri_separator = separator
+            entry.set_text(address)
+            return
+        self.source.address = text
         self.on_fields_changed()
 
     def on_codename_changed(self, entry):
@@ -1452,6 +1482,17 @@ class SourceRow(Gtk.Frame):
         self.page.refresh_unused_keys()
 
 
+def ppa_source(text):
+    uri, suite, path, key = ppa.resolve_ppa(text)
+    source = AptSource(PPA_LIST, "list", "\n")
+    source.uri_scheme, source.uri_separator, source.address = split_uri(uri)
+    source.suite = suite
+    source.components = ["main"]
+    source.flags["signed-by"] = path
+    source.is_new = True
+    return source, (path, key)
+
+
 class SourcesPage(Gtk.Box):
     """The software sources page, shown inside the main window."""
 
@@ -1465,6 +1506,7 @@ class SourcesPage(Gtk.Box):
 
         install_css()
 
+        self.saving = False
         self.files = []
         self.keys = []
         self.rows = []
@@ -1483,7 +1525,7 @@ class SourcesPage(Gtk.Box):
 
         self.save_button = Gtk.Button(label=_("Save"))
         self.save_button.set_tooltip_text(_("Write the changes to the repository configuration"))
-        self.save_button.get_style_context().add_class("suggested-action")
+        self.save_button.get_style_context().add_class("sources-save")
         self.save_button.connect("clicked", self.on_save_clicked)
         header.pack_start(self.save_button, False, False, 0)
 
@@ -1491,6 +1533,7 @@ class SourcesPage(Gtk.Box):
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scrolled = scrolled
         scrolled.set_overlay_scrolling(True)
         scrolled.get_style_context().add_class("sources-scroll")
         self.pack_start(scrolled, True, True, 0)
@@ -1509,7 +1552,7 @@ class SourcesPage(Gtk.Box):
 
         self.add_repository_button = Gtk.Button(relief=Gtk.ReliefStyle.NONE)
         self.add_repository_button.set_tooltip_text(
-            _("Add a repository (written to /etc/apt/sources.list.d/mintinstall.list)"))
+            _("Add a repository"))
         image = Gtk.Image(icon_name="list-add-symbolic", icon_size=Gtk.IconSize.MENU)
         image.set_halign(Gtk.Align.CENTER)
         self.add_repository_button.set_image(image)
@@ -1540,6 +1583,8 @@ class SourcesPage(Gtk.Box):
             row.destroy()
         self.rows = []
 
+        self.pending_keys = {}
+        self.removed_keys = set()
         self.files = load_sources_files()
         self.keys = load_system_keys()
 
@@ -1623,23 +1668,95 @@ class SourcesPage(Gtk.Box):
     # --- repository rows ---------------------------------------------------
 
     def on_add_repository(self, button):
-        sources_file = self.get_file(MINTINSTALL_LIST)
+        menu = Gtk.Popover(relative_to=button)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for label, is_ppa in ((_("Repository address"), False), ("PPA", True)):
+            item = Gtk.Button(label=label, relief=Gtk.ReliefStyle.NONE)
+            item.connect("clicked", self.choose_repository, menu, is_ppa)
+            box.add(item)
+        menu.add(box)
+        menu.connect("closed", lambda popover: popover.destroy())
+        box.show_all()
+        menu.popup()
 
-        source = AptSource(MINTINSTALL_LIST, "list", "\n")
-        source.uri_scheme = "http"
-        source.uri_separator = "//"
-        source.enabled = True
+    def choose_repository(self, button, menu, is_ppa):
+        menu.destroy()
+        if not is_ppa:
+            self.append_repository(AptSource(MINTINSTALL_LIST, "list", "\n"))
+            return
+
+        dialog = Gtk.Dialog(title=_("Add a PPA"), transient_for=self.get_toplevel(),
+                            modal=True, destroy_with_parent=True)
+        dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        add = dialog.add_button(_("Add"), Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        box = dialog.get_content_area()
+        box.set_border_width(12)
+        box.set_spacing(8)
+        box.add(Gtk.Label(label=_("Use the newest Ubuntu release available in this PPA"), xalign=0))
+        entry = Gtk.Entry(placeholder_text="ppa:owner/archive", activates_default=True, width_chars=48)
+        box.add(entry)
+        status = Gtk.Label(xalign=0, wrap=True, max_width_chars=48)
+        box.add(status)
+        dialog.show_all()
+        entry.grab_focus()
+
+        def resolved(source, signing_key, error):
+            if not dialog.get_visible():
+                return
+            if source and any(row.source.address.rstrip("/") == source.address and
+                              row.source.suite == source.suite for row in self.rows):
+                error = _("This repository is already in the list.")
+            if error:
+                status.set_text(error)
+                entry.set_sensitive(True)
+                add.set_sensitive(True)
+                entry.grab_focus()
+                return
+            dialog.destroy()
+            path, key = signing_key
+            self.pending_keys[path] = key
+            self.append_repository(source)
+
+        def lookup(text):
+            try:
+                source, signing_key = ppa_source(text)
+            except Exception as error:
+                GLib.idle_add(resolved, None, None, str(error) or _("Unable to add the PPA."))
+            else:
+                GLib.idle_add(resolved, source, signing_key, None)
+
+        def respond(dialog, response):
+            if response != Gtk.ResponseType.OK:
+                dialog.destroy()
+                return
+            if add.get_sensitive():
+                entry.set_sensitive(False)
+                add.set_sensitive(False)
+                status.set_text(_("Checking the PPA on Launchpad…"))
+                threading.Thread(target=lookup, args=(entry.get_text(),), daemon=True).start()
+
+        dialog.connect("response", respond)
+
+    def append_repository(self, source):
         source.is_new = True
-
-        sources_file.append_source(source)
-
+        self.add_source(source)
         row = SourceRow(self, source)
         self.repositories_box.pack_start(row, False, False, 0)
         self.rows.append(row)
         row.show_all()
         self.update_empty_state()
         self.refresh_unused_keys()
-        row.address_entry.grab_focus()
+
+        # GTK scrolls to y=0 if the new entry takes focus before allocation.
+        def reveal(widget, allocation):
+            widget.disconnect(handler)
+            row.address_entry.grab_focus()
+            adjustment = self.scrolled.get_vadjustment()
+            y = row.translate_coordinates(self.box, 0, 0)[1]
+            adjustment.clamp_page(y, y + allocation.height)
+
+        handler = row.connect("size-allocate", reveal)
 
     def remove_row(self, row):
         if row not in self.rows:
@@ -1653,6 +1770,10 @@ class SourcesPage(Gtk.Box):
 
             sources_file = self.file_for_path(source.path)
             if sources_file is not None and source in sources_file.sources:
+                if source.path == PPA_LIST and not source.is_new:
+                    for path in (source._original["flags"].get("signed-by") or "").split(","):
+                        if re.fullmatch(r"/etc/apt/keyrings/mintinstall-ppa-[0-9a-f]{24}\.asc", path):
+                            self.removed_keys.add(path)
                 sources_file.remove_source(source)
 
         row.destroy()
@@ -1673,7 +1794,7 @@ class SourcesPage(Gtk.Box):
         for child in self.keys_box.get_children():
             child.destroy()
 
-        unused = [key for key in self.keys if key.path not in used]
+        unused = [key for key in self.keys if key.path not in used and key.path not in self.removed_keys]
         for index, key in enumerate(unused):
             if index > 0:
                 self.keys_box.pack_start(
@@ -1751,10 +1872,32 @@ class SourcesPage(Gtk.Box):
 
     # --- saving ------------------------------------------------------------
 
+    def confirm_leave(self, on_saved):
+        if self.saving:
+            return False
+        if not any(file.changed() for file in self.files):
+            return True
+        dialog = Gtk.MessageDialog(transient_for=self.get_toplevel(), modal=True,
+                                   message_type=Gtk.MessageType.WARNING,
+                                   text=_("Exit"))
+        dialog.format_secondary_text(_("Your changes to the software sources will be lost."))
+        dialog.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+        discard = dialog.add_button(_("Don't Save"), Gtk.ResponseType.NO)
+        discard.get_style_context().add_class("sources-discard")
+        save = dialog.add_button(_("Save"), Gtk.ResponseType.YES)
+        save.get_style_context().add_class("sources-save")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.YES:
+            self.save(on_saved)
+            return False
+        return response == Gtk.ResponseType.NO
+
     def on_save_clicked(self, button):
         self.save()
 
-    def save(self):
+    def save(self, on_saved=None):
         # An empty bubble is not a repository: drop it from the page and from
         # the file before writing anything.
         for row in list(self.rows):
@@ -1765,13 +1908,22 @@ class SourcesPage(Gtk.Box):
                    if sources_file.changed()]
 
         if not pending:
+            if on_saved:
+                on_saved()
             return
 
-        write_files_async(
-            [(sources_file.path, sources_file.render()) for sources_file in pending],
-            self._save_finished)
+        self.saving = True
+        self.set_sensitive(False)
+        used = {path for file in self.files for source in file.sources
+                for path in key_paths_for_source(source)}
+        files = [(path, key) for path, key in self.pending_keys.items() if path in used]
+        files.extend((file.path, file.render()) for file in pending)
+        write_files_async(files, lambda errors: self._save_finished(errors, on_saved),
+                          remove_keys=self.removed_keys - used)
 
-    def _save_finished(self, errors):
+    def _save_finished(self, errors, on_saved):
+        self.saving = False
+        self.set_sensitive(True)
         if errors:
             parent = self.get_toplevel()
             if not isinstance(parent, Gtk.Window):
@@ -1787,6 +1939,8 @@ class SourcesPage(Gtk.Box):
             message.run()
             message.destroy()
         else:
-            self.emit("saved")
-
-        self.reload()
+            self.reload()
+            if on_saved:
+                on_saved()
+            else:
+                self.emit("saved")

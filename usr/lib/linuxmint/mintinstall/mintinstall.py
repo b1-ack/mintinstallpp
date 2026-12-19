@@ -960,6 +960,8 @@ class Application(Gtk.Application):
             self.finish_loading_visual()
             return
 
+        if not self.can_leave_sources(self.show_deb_page, path):
+            return
         if self.deb_page is None:
             self.build_deb_page()
 
@@ -1063,8 +1065,8 @@ class Application(Gtk.Application):
         if not unmet and not networking_available():
             try:
                 _, remote = debfile.plan_action(path, None)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                print("MintInstall: Could not simulate local installation:", error)
+            except (OSError, RuntimeError, GLib.Error) as error:
+                print("MintInstall: Could not preview local installation:", error)
         GLib.idle_add(self.on_deb_dependencies_ready, path, unmet, remote)
 
     def on_deb_dependencies_ready(self, path, unmet, remote=False):
@@ -1366,6 +1368,8 @@ class Application(Gtk.Application):
             self.show_package(pkginfo, self.PAGE_LANDING)
             return
 
+        if not self.can_leave_sources(self.show_appstream_page, path):
+            return
         if self.deb_page is None:
             self.build_deb_page()
 
@@ -1550,6 +1554,8 @@ class Application(Gtk.Application):
         return False
 
     def start_add_new_flatpak_remote(self, file):
+        if not self.can_leave_sources(self.start_add_new_flatpak_remote, file):
+            return
         self.page_stack.set_visible_child_name(self.PAGE_GENERATING_CACHE)
         self.installer.add_remote_from_repo_file(file, self.add_new_flatpak_remote_finished)
 
@@ -1878,6 +1884,8 @@ class Application(Gtk.Application):
         if self.operations.jobs:
             self.refresh_pending = True
             return
+        if not self.can_leave_sources(self.refresh_cache):
+            return
         self.discard_preview()
         self.refresh_pending = False
         self.page_stack.set_visible_child_name(self.PAGE_LOADING)
@@ -1885,6 +1893,8 @@ class Application(Gtk.Application):
         self.installer.init(self.on_installer_ready)
 
     def on_prefs_clicked(self, widget, data=None):
+        if not self.can_leave_sources(self.on_prefs_clicked, widget, data):
+            return
         if self.prefs_widget is None:
             self.prefs_widget = prefs.PrefsWidget(self.prefs_warning_box)
             self.prefs_box.pack_start(self.prefs_widget, True, True, 0)
@@ -2049,6 +2059,8 @@ class Application(Gtk.Application):
             self.update_conditional_widgets()
 
     def on_apt_refresh_clicked(self, widget, data=None):
+        if not self.can_leave_sources(self.on_apt_refresh_clicked, widget, data):
+            return
         self.update_button.set_sensitive(False)
 
         # Keep the refresh visible while PackageKit updates the APT lists.
@@ -2140,13 +2152,8 @@ class Application(Gtk.Application):
                 if packages:
                     result = client.update_packages(1 << pk.TransactionFlagEnum.SIMULATE,
                                                     [p.get_id() for p in packages], None, lambda *args: None, None)
-                    check_result(result)
-                    kinds = {pk.InfoEnum.INSTALLING: "to_install", pk.InfoEnum.REMOVING: "to_remove",
-                             pk.InfoEnum.UPDATING: "to_update", pk.InfoEnum.DOWNGRADING: "to_downgrade",
-                             pk.InfoEnum.REINSTALLING: "to_reinstall"}
-                    for pkg in result.get_package_array():
-                        if pkg.get_info() in kinds:
-                            changes.append((kinds[pkg.get_info()], pkg.get_name()))
+                    from pk_transaction import inspect_plan
+                    changes = inspect_plan(result)
                     seen = {name for kind, name in changes}
                     changes.extend(("to_update", p.get_name()) for p in packages if p.get_name() not in seen)
                 GLib.idle_add(select_flatpaks, packages, changes)
@@ -2290,7 +2297,8 @@ class Application(Gtk.Application):
             self.banner_tile.repopulate_tile()
 
     def on_installer_ready(self):
-        self.page_stack.set_visible_child_name(self.PAGE_LOADING)
+        if self.page_stack.get_visible_child_name() != self.PAGE_SOURCES:
+            self.page_stack.set_visible_child_name(self.PAGE_LOADING)
         try:
             self.process_matching_packages()
 
@@ -2727,7 +2735,23 @@ class Application(Gtk.Application):
         self.load_featured()
         self.load_top_rated()
 
+    def can_leave_sources(self, navigate, *args):
+        if self.sources_page is None or self.page_stack.get_visible_child_name() != self.PAGE_SOURCES:
+            return True
+
+        def resume_after_save():
+            # Refresh on return to the home page without losing the requested destination.
+            self.refresh_pending = True
+            navigate(*args)
+
+        if not self.sources_page.confirm_leave(resume_after_save):
+            return False
+        self.search_tool_item.set_sensitive(True)
+        return True
+
     def open_software_sources(self, _widget):
+        if self.page_stack.get_visible_child_name() == self.PAGE_SOURCES:
+            return
         # Shows the APT repositories and their signing keys in this window.
         # Saving asks for authorization (pkexec) only when it is needed.
         if self.sources_page is None:
@@ -3112,6 +3136,9 @@ class Application(Gtk.Application):
         self.search_changed_timer = GLib.timeout_add(175, self.on_search_changed, entry)
 
     def on_search_changed(self, searchentry):
+        if self.page_stack.get_visible_child_name() == self.PAGE_SOURCES:
+            self.search_changed_timer = 0
+            return False
         terms = searchentry.get_text()
 
         if self.subsearch_toggle.get_active() and self.current_category is not None and terms == "":
@@ -3228,6 +3255,10 @@ class Application(Gtk.Application):
         return False
 
     def close_application(self, window, event=None):
+        if not self.can_leave_sources(self.close_application, window):
+            return True
+        if self.operations.jobs and self.page_stack.get_visible_child_name() == self.PAGE_SOURCES:
+            self.page_stack.set_visible_child_name(self.PAGE_LANDING)
         if self.operations.jobs:
             # Keep the registered Gtk.Application alive for the old FIFO.
             # A later activation may enqueue work, but cannot inherit its pkexec.
@@ -3638,13 +3669,13 @@ class Application(Gtk.Application):
                 pkginfo.display_name = ALIASES[pkg_name]
 
     def finish_loading_visual(self):
-        if self.page_stack.get_visible_child_name() != self.PAGE_LANDING:
+        if self.page_stack.get_visible_child_name() not in (self.PAGE_LANDING, self.PAGE_SOURCES):
             self.page_stack.set_visible_child_name(self.PAGE_LANDING)
 
     #Copied from the Cinnamon Project cinnamon-settings.py
     #Goes back when the Backspace or Home key on the keyboard is typed
     def on_keypress(self, widget, event):
-        if self.main_window.get_focus() != self.searchentry and (event.keyval in [Gdk.KEY_BackSpace, Gdk.KEY_Home]):
+        if not isinstance(self.main_window.get_focus(), Gtk.Editable) and (event.keyval in [Gdk.KEY_BackSpace, Gdk.KEY_Home]):
             self.go_back_action()
             return True
         return False
@@ -3688,6 +3719,8 @@ class Application(Gtk.Application):
         self.task_cancellable = None
 
     def go_back_action(self):
+        if not self.can_leave_sources(self.go_back_action):
+            return
         XApp.set_window_progress(self.main_window, 0)
         self.stop_progress_pulse()
 
@@ -3739,8 +3772,12 @@ class Application(Gtk.Application):
         if self.screenshot_stack.get_realized():
             self.screenshot_stack.get_window().set_cursor(None)
         self.update_conditional_widgets()
+        if self.page_stack.get_visible_child_name() == self.PAGE_LANDING:
+            self.refresh_if_pending()
 
     def show_category(self, category):
+        if not self.can_leave_sources(self.show_category, category):
+            return
         self.current_pkginfo = None
 
         cat_box = self.builder.get_object("box_cat_label")
@@ -3805,7 +3842,7 @@ class Application(Gtk.Application):
 
     @print_timing
     def show_search_results(self, terms):
-        if not self.gui_ready:
+        if not self.gui_ready or self.page_stack.get_visible_child_name() == self.PAGE_SOURCES:
             return False
 
         label = self.builder.get_object("box_cat_label")
@@ -3917,6 +3954,8 @@ class Application(Gtk.Application):
         self.search_idle_timer = GLib.idle_add(search_batch)
 
     def on_search_results_complete(self, results):
+        if self.page_stack.get_visible_child_name() != self.PAGE_SEARCHING:
+            return
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
         self.show_packages(results, from_search=True)
 
@@ -4105,6 +4144,8 @@ class Application(Gtk.Application):
 
     @print_timing
     def show_package(self, pkginfo, previous_page):
+        if not self.can_leave_sources(self.show_package, pkginfo, previous_page):
+            return
         self.discard_preview()
         self.page_stack.set_visible_child_name(self.PAGE_DETAILS)
         self.stop_slideshow_timer()

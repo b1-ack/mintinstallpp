@@ -12,10 +12,15 @@
 # /etc/apt are accepted.
 
 import base64
+import gettext
 import json
 import os
+import re
+from pathlib import Path
 import sys
 import tempfile
+
+_ = gettext.gettext
 
 ALLOWED_ROOT = "/etc/apt"
 
@@ -31,6 +36,9 @@ def allowed(path):
 
 def write_file(path, data):
     directory = os.path.dirname(path)
+
+    if directory == os.path.join(ALLOWED_ROOT, "keyrings"):
+        os.makedirs(directory, mode=0o755, exist_ok=True)
 
     mode = 0o644
     try:
@@ -54,7 +62,27 @@ def write_file(path, data):
         raise
 
 
+def remove_ppa_key(path):
+    root = Path(ALLOWED_ROOT)
+    key = Path(path)
+    if (not allowed(path) or key.parent != root / "keyrings" or
+            not re.fullmatch(r"mintinstall-ppa-[0-9a-f]{24}\.asc", key.name)):
+        raise ValueError(_("Invalid PPA key path"))
+
+    # Check again after writing, including sources added since the editor opened.
+    directory = root / "sources.list.d"
+    for source in [root / "sources.list", *directory.glob("*.list"), *directory.glob("*.sources")]:
+        if source.is_file() and path.encode() in source.read_bytes():
+            return
+    try:
+        key.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def main():
+    gettext.bindtextdomain("mintinstallpp", "/usr/share/linuxmint/locale")
+    gettext.textdomain("mintinstallpp")
     try:
         request = json.load(sys.stdin)
     except ValueError as error:
@@ -65,7 +93,7 @@ def main():
     for entry in request.get("files", []):
         path = entry.get("path", "")
         if not allowed(path):
-            errors.append("%s: %s" % (path, "invalid path"))
+            errors.append("%s: %s" % (path, _("Invalid path")))
             continue
 
         try:
@@ -73,6 +101,16 @@ def main():
             write_file(path, data)
         except (OSError, ValueError) as error:
             errors.append("%s: %s" % (path, error))
+            # Do not install sources referencing a key we failed to save.
+            if path.startswith(os.path.join(ALLOWED_ROOT, "keyrings") + os.sep):
+                break
+
+    if not errors:
+        for path in request.get("remove_keys", []):
+            try:
+                remove_ppa_key(path)
+            except (OSError, ValueError) as error:
+                errors.append("%s: %s" % (path, error))
 
     if errors:
         sys.stderr.write("\n".join(errors))

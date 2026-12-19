@@ -1,8 +1,11 @@
 """One pkexec child per window's uninterrupted queue of system changes."""
+import gettext
 import json
 import subprocess
 import threading
 
+
+_ = gettext.gettext
 
 HELPER = "/usr/lib/linuxmint/mintinstall/mintinstall-apt-worker.py"
 
@@ -18,15 +21,6 @@ class AptSession:
         self.closed = False
         self.ready = False
 
-    def authorize(self):
-        """Start the graphical authorization now, without waiting on GTK."""
-        if self.closed:
-            raise RuntimeError("APT session is closed")
-        if self.process is None:
-            self.process = subprocess.Popen(
-                ["/usr/bin/pkexec", "--disable-internal-agent", HELPER],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True)
-
     def _read(self):
         line = self.process.stdout.readline()
         if not line:
@@ -34,24 +28,30 @@ class AptSession:
             if not self.ready and status == 126:
                 raise AuthorizationCancelled()
             if not self.ready and status == 127:
-                raise PermissionError("Authorization failed")
-            raise RuntimeError("APT worker stopped (exit %d)" % status)
+                raise PermissionError(_("Authorization failed"))
+            raise RuntimeError(_("APT worker stopped (exit %d)") % status)
         return json.loads(line)
 
     def run(self, action, targets, progress=None):
         """Blocking. Only the job at the head of the FIFO may send a request."""
-        if self.closed or self.process is None:
-            raise RuntimeError("No open APT session")
-        if not self.ready:
-            if self._read() != {"ready": True}:
-                raise RuntimeError("Unexpected APT worker response")
-            self.ready = True
-
-        # Authorization may overlap an older window's work. Only dispatch
-        # after that worker has exited, even if its last reply came earlier.
+        # Queued jobs may still be resolving dependencies or awaiting confirmation.
+        # Start pkexec only for the first command that actually needs privileges.
+        if self.closed:
+            raise RuntimeError(_("APT session is closed"))
+        # Wait for the previous worker to exit before dispatching.
         if self.previous:
             self.previous.join()
             self.previous = None
+        if self.process is None:
+            self.process = subprocess.Popen(
+                ["/usr/bin/pkexec", "--disable-internal-agent", HELPER],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True)
+
+        if not self.ready:
+            if self._read() != {"ready": True}:
+                raise RuntimeError(_("Unexpected APT worker response"))
+            self.ready = True
+
         request = json.dumps([action, targets]).encode("ascii") + b"\n"
         self.process.stdin.write(request)
         self.process.stdin.flush()
@@ -64,7 +64,7 @@ class AptSession:
             if "error" in reply:
                 raise RuntimeError(reply["error"])
             if reply != {"done": True}:
-                raise RuntimeError("Invalid APT worker response")
+                raise RuntimeError(_("Invalid APT worker response"))
             return
 
     def close(self):

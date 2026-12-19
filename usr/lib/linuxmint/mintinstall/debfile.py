@@ -4,7 +4,7 @@
 
 """Reading and installing a local .deb file.
 
-This is UI-free: it only runs dpkg-deb/apt and returns plain data, so it can be
+This is UI-free: it returns plain data, so it can be
 used from a worker thread without touching GTK.
 """
 
@@ -325,27 +325,7 @@ def is_newer(version, installed_version):
 
 
 def plan_action(path, package, remove=False):
-    """Simulate the same apt-get action and check which archives need fetching."""
-    args = ["remove", package] if remove else ["install", path]
-
-    def query(*options):
-        result = subprocess.run(["apt-get", "-o", "Debug::NoLocking=1", *options, *args],
-                                env=dict(os.environ, LC_ALL="C"), capture_output=True,
-                                text=True, errors="replace", timeout=60)
-        if result.returncode:
-            raise RuntimeError(result.stderr or result.stdout)
-        return result.stdout.splitlines()
-
-    changes = []
-    for line in query("--simulate"):
-        fields = line.split()
-        if line.startswith("Inst "):
-            kind = "to_update" if fields[2].startswith("[") else "to_install"
-            changes.append((kind, fields[1]))
-        elif line.startswith("Remv "):
-            changes.append(("to_remove", fields[1]))
-
-    # --print-uris omits archives already present in APT's archive directory.
-    remote = any(line.startswith("'") and not line.startswith(("'file:", "'copy:"))
-                 for line in query("--print-uris", "--download-only", "-y"))
-    return changes, remote
+    from pk_transaction import transaction
+    if remove:
+        return transaction("deb-remove", [package])
+    return transaction("deb-install", [os.path.abspath(path)])

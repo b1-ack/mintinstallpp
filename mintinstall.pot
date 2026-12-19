@@ -8,144 +8,214 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-16 05:39+0400\n"
+"POT-Creation-Date: 2026-12-19 20:48+0400\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
 "Language: \n"
 "MIME-Version: 1.0\n"
-"Content-Type: text/plain; charset=CHARSET\n"
+"Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:877
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:922
+#: usr/lib/linuxmint/mintinstall/apt_session.py:31
+msgid "Authorization failed"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_session.py:32
+#, python-format
+msgid "APT worker stopped (exit %d)"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_session.py:40
+msgid "APT session is closed"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_session.py:52
+msgid "Unexpected APT worker response"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_session.py:67
+msgid "Invalid APT worker response"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:900
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:945
 msgid "Authentication failed or was cancelled"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:932
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1411
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1718
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:955
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1441
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1690
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1839
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1884
 msgid "Cancel"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:933
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:956
 msgid "OK"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:971
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:994
 msgid "Remove this flag"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1003
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1026
 msgid "Applications"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1015
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1038
 msgid "Source code"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1028
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1051
 msgid "Protocol used to reach the repository"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1040
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1063
 msgid "Add an option"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1046
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1069
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1673
 msgid "Repository address"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1053
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1076
 msgid "Codename"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1063
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1086
 msgid "Components"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1078
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1101
 msgid "Remove this repository (its signing key is kept)"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1263
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1293
 #, python-format
 msgid "APT option: %s"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1307
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1337
 msgid "Add option"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1308
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1338
 #, python-format
 msgid "Value of the '%s' option:"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1352
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1382
 msgid "Detach this key from the repository"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1408
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1438
 msgid "Select the signing key file"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1412
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1442
 msgid "Select"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1416
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1446
 msgid "Signing keys"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1478
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1688
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1520
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1694
 msgid "Software sources"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1484
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1526
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1887
 msgid "Save"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1485
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1527
 msgid "Write the changes to the repository configuration"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1501
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1544
 msgid "APT repositories"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1507
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1550
 msgid "No APT repositories found"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1512
-msgid "Add a repository (written to /etc/apt/sources.list.d/mintinstall.list)"
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1555
+msgid "Add a repository"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1519
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1562
 msgid "Unused keys"
 msgstr ""
 
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1688
+msgid "Add a PPA"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1691
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:224
+msgid "Add"
+msgstr ""
+
 #: usr/lib/linuxmint/mintinstall/apt_sources.py:1696
+msgid "Use the newest Ubuntu release available in this PPA"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1709
+msgid "This repository is already in the list."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1725
+msgid "Unable to add the PPA."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1736
+msgid "Checking the PPA on Launchpad…"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1817
 msgid "Delete this signing key"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1716
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1837
 msgid "Delete this signing key?"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1719
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1840
 msgid "Delete"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1747
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1868
 msgid "Unable to delete the signing key"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/apt_sources.py:1785
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1882
+msgid "Exit"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1883
+msgid "Your changes to the software sources will be lost."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1885
+msgid "Don't Save"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/apt_sources.py:1937
 msgid "Unable to save the software sources"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall-sources-writer.py:70
+msgid "Invalid PPA key path"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall-sources-writer.py:96
+msgid "Invalid path"
 msgstr ""
 
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:96
@@ -157,22 +227,18 @@ msgstr ""
 msgid "Multimedia Codecs for KDE"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:224
-msgid "Add"
-msgstr ""
-
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:230
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:923
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4429
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4470
 msgid "Remove"
 msgstr ""
 
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:238
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1473
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2262
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3268
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4349
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4495
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1477
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2269
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3299
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4390
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4536
 msgid "Queued"
 msgstr ""
 
@@ -199,7 +265,7 @@ msgid ""
 msgstr ""
 
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:886
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1211
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1213
 msgid "Included files"
 msgstr ""
 
@@ -211,8 +277,8 @@ msgid ""
 msgstr ""
 
 #: usr/lib/linuxmint/mintinstall/mintinstall.py:918
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1046
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4437
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1048
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4478
 msgid "Install"
 msgstr ""
 
@@ -221,513 +287,555 @@ msgstr ""
 msgid "'%s' could not be read as a Debian package."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1012
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1383
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1014
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1387
 msgid "Version"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1015
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1017
 msgid "Installed version"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1018
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1020
 msgid "Architecture"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1020
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1261
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1397
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1022
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1263
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1401
 msgid "File"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1023
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1274
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1025
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1276
 msgid "Size"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1028
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1030
 msgid "Maintainer"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1031
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1392
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4225
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1033
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1396
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4266
 #: resources/mintinstall.glade.h:58
 msgid "Homepage"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1051
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1461
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1053
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1465
 #: resources/mintinstall.glade.h:38
 msgid "Update"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1076
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1447
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1078
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1451
 msgid ""
 "No Internet connection. Required packages and dependencies cannot be "
 "downloaded."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1079
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1081
 msgid "Unmet dependencies"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1104
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1106
 msgid "Loading..."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1148
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1150
 #, python-format
 msgid "%d file"
 msgid_plural "%d files"
 msgstr[0] ""
 msgstr[1] ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1186
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1188
 #, python-format
 msgid "Could not extract '%s' from the package."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1192
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1194
 #, python-format
 msgid "Could not open '%s': %s"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1340
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1342
 #, python-format
 msgid "Could not find '%s' in the package catalog."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1356
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1358
 #, python-format
 msgid "'%s' could not be read as an AppStream file."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1386
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1390
 msgid "Developer"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1389
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1393
 msgid "License"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1395
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1399
 msgid "Application ID"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1415
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1419
 msgid "This application is not available in the configured repositories."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1508
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1512
 msgid "Removing..."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1508
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1512
 msgid "Installing..."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1531
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1535
 msgid "Removed successfully"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1533
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1537
 msgid "Updated successfully"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1535
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1539
 msgid "Installed successfully"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1537
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1541
 msgid "Action cancelled"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1539
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2183
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3348
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1543
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2190
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3379
 msgid "The operation failed"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1545
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1549
 msgid "The operation could not be completed."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1546
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1550
 msgid "Unknown error"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1563
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1569
 msgid "The Flatpak repo you are trying to add already exists."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1571
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1577
 msgid "An error occurred attempting to add the Flatpak repo."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1579
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1585
 msgid "Flatpak support is not currently available. Try installing flatpak."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1598
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1604
 msgid ""
 "Flatpak support is not currently available. Try installing flatpak and "
 "gir1.2-flatpak-1.0."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1636
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1637
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3149 generate_desktop_files:27
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1642
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1643
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3176 generate_desktop_files:27
 #: generate_desktop_files:38
 msgid "Software Manager"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1679
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1685
 msgid "Show installed applications"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1693
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1699
 msgid "Preferences"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1708
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3147
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1714
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3174
 msgid "About"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1724
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1917
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1730
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1927
 #: resources/mintinstall.glade.h:70
 msgid "Updates"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1732
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1738
 msgid "Check for updates"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1737
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1743
 msgid "Install updates"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:1928
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:1938
 msgid "Checking for updates..."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2262
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2269
 msgid "In progress"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2583
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2591
 #: resources/mintinstall.glade.h:30
 msgid "Top Rated"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2632
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2640
 #: resources/mintinstall.glade.h:26
 msgid "Featured"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2694
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2702
 #: resources/mintinstall.glade.h:28
 msgid "Categories"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2794
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2818
 #, python-format
 msgid "%d package in progress or queued"
 msgid_plural "%d packages in progress or queued"
 msgstr[0] ""
 msgstr[1] ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:2939
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:2963
 msgid "No screenshots available"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3402
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3433
 msgid "Installed Applications"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3405
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3436
 msgid "Currently working on the following packages"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3410
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3441
 msgid "Internet"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3412
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3443
 msgid "Web"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3417
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3448
 msgid "Email"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3421
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3452
 msgid "Chat"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3424
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3455
 msgid "File sharing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3430
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3461
 msgid "Sound and video"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3432
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3463
 msgid "Sound"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3434
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3465
 msgid "Video"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3439
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3470
 msgid "Graphics"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3443
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3474
 msgid "3D"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3445
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3476
 msgid "Drawing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3447
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3478
 msgid "Photography"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3449
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3480
 msgid "Publishing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3451
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3482
 msgid "Scanning"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3453
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3484
 msgid "Viewers"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3458
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3489
 msgid "Office"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3464
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3495
 msgid "Games"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3468
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3499
 msgid "Board games"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3470
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3501
 msgid "First-person"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3472
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3503
 msgid "Real-time strategy"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3474
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3505
 msgid "Turn-based strategy"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3476
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3507
 msgid "Emulators"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3478
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3509
 msgid "Simulation and racing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3483
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3514
 msgid "Accessories"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3489
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3520
 msgid "System tools"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3496
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3527
 msgid "Fonts"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3502
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3533
 msgid "Science and Education"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3503
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3534
 msgid "Science"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3505
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3536
 msgid "Maths"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3507
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3538
 msgid "Education"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3509
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3540
 msgid "Electronics"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3515
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3546
 msgid "Programming"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3517
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3548
 msgid "Java"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3519
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3550
 msgid "PHP"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3521
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3552
 msgid "Python"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3523
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3554
 msgid "Essentials"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:3528
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:3559
 msgid "All Applications"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4001
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4040
 msgid "All operations complete"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4005
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4044
 #: resources/mintinstall.glade.h:32
 msgid "No matching packages found"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4008
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4047
 msgid ""
 "No packages to show.\n"
 "This may indicate a problem - try refreshing the cache."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4156
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4197
 #: resources/mintinstall.glade.h:46
 msgid "System Package"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4156
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4197
 msgid "Your system's package manager"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4168
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4209
 #, python-format
 msgid "Flatpak (%s)"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4199
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4240
 #, python-format
 msgid "by %s"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4201
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4242
 msgid "Unknown maintainer"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4234
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4275
 #: resources/mintinstall.glade.h:60
 msgid "Documentation"
 msgstr ""
 
 #. TRANSLATORS: showing specific number of reviews in the list view and the header of the package details.
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4261
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4302
 #, python-format
 msgid "%d Review"
 msgid_plural "%d Reviews"
 msgstr[0] ""
 msgstr[1] ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4324
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4365
 #, python-format
 msgid "Click <a href='%s'>here</a> to add your own review."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4402
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4443
 msgid ""
 "Unable to communicate with servers. Check your Internet connection and try "
 "again."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4433
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4474
 #: resources/package-tile.glade.h:12
 msgid "Installed"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4435
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4476
 msgid "Removing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4445
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4486
 msgid "Not installed"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4447
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4488
 msgid "Installing"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4452
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4493
 msgid "Cannot remove"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4453
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4494
 msgid "Removing this package could cause irreparable damage to your system."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4455
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4496
 msgid "Cannot install"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4456
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4497
 msgid "Installing this package could cause irreparable damage to your system."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4464
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4505
 msgid "Not available"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4468
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4509
 msgid "Please use apt-get to install this package."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4470
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4511
 msgid "Use apt-get to remove this package."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4474
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4515
 msgid "Try again"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4477
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4518
 msgid "Something went wrong. Click to try again."
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4515
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4556
 #, python-format
 msgid "%(localSize)s of disk space required"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4519
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4560
 #, python-format
 msgid "%(downloadSize)s to download, %(localSize)s of disk space freed"
 msgstr ""
 
-#: usr/lib/linuxmint/mintinstall/mintinstall.py:4522
+#: usr/lib/linuxmint/mintinstall/mintinstall.py:4563
 #, python-format
 msgid "%(downloadSize)s to download, %(localSize)s of disk space required"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:23
+msgid "PackageKit did not complete the operation"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:36
+msgid "Invalid package list"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:40
+msgid "Invalid local package"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:43
+msgid "Invalid package name"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:45
+msgid "Invalid PackageKit request"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/pk_transaction.py:62
+#, python-format
+msgid "Cannot identify installed package: %s"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/ppa.py:16
+msgid "PPA not found."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/ppa.py:36
+#, python-format
+msgid "No released Ubuntu version has packages for %s in this PPA."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/ppa.py:40
+msgid "Enter a PPA in the form ppa:owner/archive."
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/ppa.py:68
+msgid "Launchpad did not return a public signing key."
 msgstr ""
 
 #: usr/lib/linuxmint/mintinstall/prefs.py:38

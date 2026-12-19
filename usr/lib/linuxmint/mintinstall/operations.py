@@ -36,12 +36,6 @@ class OperationQueue:
             return False
         if self.session is None:
             self.session = AptSession(self.previous_exit)
-        if any(pkg.pkg_hash.startswith("apt:") for pkg in packages):
-            try:
-                self.session.authorize()
-            except OSError as error:
-                self.failed(error)
-                return False
         self.jobs.append(Operation(packages, start, self.session))
         if len(self.jobs) == 1:
             self._start()

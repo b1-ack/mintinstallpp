@@ -24,12 +24,11 @@ class SessionTests(unittest.TestCase):
                                     b'{"done":true}\n{"done":true}\n')
         previous = Mock()
         session = AptSession(previous)
-        session.authorize()
+        spawn.assert_not_called()
         previous.join.assert_not_called()
-        self.assertEqual(spawn.call_args[0][0], ["/usr/bin/pkexec", "--disable-internal-agent", HELPER])
         progress = Mock()
         session.run("install", ["a;1;amd64;repo"], progress)
-        session.authorize()
+        self.assertEqual(spawn.call_args[0][0], ["/usr/bin/pkexec", "--disable-internal-agent", HELPER])
         session.run("deb-remove", ["b"])
         previous.join.assert_called_once()
         spawn.assert_called_once()
@@ -39,7 +38,7 @@ class SessionTests(unittest.TestCase):
         session.close().join()
         self.assertTrue(process.stdin.closed)
         with self.assertRaises(RuntimeError):
-            session.authorize()
+            session.run("deb-remove", ["b"])
 
     @patch("apt_session.subprocess.Popen")
     def test_cancel_never_writes_or_prompts_again(self, spawn):
@@ -48,23 +47,20 @@ class SessionTests(unittest.TestCase):
         process.wait.return_value = 126
         session = AptSession()
         for name in ["a", "b"]:
-            session.authorize()
             with self.assertRaises(AuthorizationCancelled):
                 session.run("deb-remove", [name])
         process.stdin.write.assert_not_called()
         spawn.assert_called_once()
         session.close().join()
 
-    @patch.object(worker.subprocess, "run")
     @patch.object(worker.pk, "Client")
-    def test_worker_rejects_other_actions(self, client, run):
+    def test_worker_rejects_other_actions(self, client):
         for action, args in [("flatpak", ["a"]), ("deb-remove", ["-y"]),
                              ("deb-install", ["relative.deb"]), ("remove", []),
                              ("install", ["not-an-id"]), ("update", ["app\0"])]:
             with self.assertRaises(ValueError):
                 worker.execute(action, args)
         client.assert_not_called()
-        run.assert_not_called()
 
     @patch.object(worker.pk, "Client")
     def test_packagekit_dispatch(self, client):
@@ -73,6 +69,8 @@ class SessionTests(unittest.TestCase):
             method = getattr(client.return_value, action + "_packages")
             method.return_value.get_error_code.return_value = None
             method.return_value.get_exit_code.return_value = worker.pk.ExitEnum.SUCCESS
+            method.return_value.get_package_array.return_value = []
             worker.execute(action, ids)
             method.assert_called_once()
+            self.assertFalse(method.call_args[0][0] & (1 << worker.pk.TransactionFlagEnum.SIMULATE))
             self.assertEqual(method.call_args[0][1], ids)

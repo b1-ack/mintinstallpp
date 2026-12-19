@@ -40,15 +40,21 @@ class QueueTests(unittest.TestCase):
         self.events[1][1]()
         self.assertFalse(self.queue.jobs)
 
-    def test_reopen_authorizes_immediately_but_runs_later(self):
-        self.queue.add([self.a], self.start)
+    def execute(self, job, done):
+        replies = [] if job.session.ready else [b'{"ready":true}']
+        self.spawn.return_value.stdout.readline.side_effect = replies + [b'{"done":true}']
+        job.session.run("install", [job.current.pkg_hash])
+        self.start(job, done)
+
+    def test_reopen_authorizes_only_when_new_job_executes(self):
+        self.queue.add([self.a], self.execute)
         old = self.queue.session
         self.queue.add([self.b], self.start)
         self.assertEqual(self.spawn.call_count, 1)
         self.queue.detach()
         c = SimpleNamespace(pkg_hash="apt:c")
-        self.queue.add([c], self.start)
-        self.assertEqual(self.spawn.call_count, 2)
+        self.queue.add([c], self.execute)
+        self.assertEqual(self.spawn.call_count, 1)
         self.assertEqual(len(self.events), 1)
         self.assertIsNot(self.queue.session, old)
         self.events[0][1]()
@@ -56,9 +62,10 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.events[-1][0], self.b)
         self.events[1][1]()
         self.assertTrue(old.closed)
+        self.assertEqual(self.spawn.call_count, 2)
         self.assertEqual(self.events[-1][0], c)
         self.events[2][1]()
-        self.queue.add([self.a], self.start)
+        self.queue.add([self.a], self.execute)
         self.assertEqual(self.spawn.call_count, 3)
         self.events[3][1]()
 
@@ -68,8 +75,8 @@ class QueueTests(unittest.TestCase):
         self.spawn.assert_not_called()
 
     def test_two_system_actions_share_worker(self):
-        self.queue.add([self.a], self.start)
-        self.queue.add([SimpleNamespace(pkg_hash="apt:c")], self.start)
+        self.queue.add([self.a], self.execute)
+        self.queue.add([SimpleNamespace(pkg_hash="apt:c")], self.execute)
         self.events[0][1]()
         self.spawn.return_value.stdin.close.assert_not_called()
         self.events[1][1]()
@@ -91,15 +98,13 @@ class QueueTests(unittest.TestCase):
                                to_remove=[SimpleNamespace(get_name=lambda: "old")])
         self.assertEqual(changes_for(task), [("to_install", "app"), ("to_remove", "old")])
 
-    @patch("debfile.subprocess.run")
-    def test_local_download(self, run):
-        for uri, expected in [("", False), ("'file:/media/a.deb'", False),
-                              ("'https://example.org/a.deb'", True)]:
-            run.side_effect = [SimpleNamespace(returncode=0, stdout="Inst local (1)\nInst dep [1] (2)\nRemv old [1]"),
-                               SimpleNamespace(returncode=0, stdout=uri)]
-            changes, remote = debfile.plan_action("/tmp/local.deb", "local")
-            self.assertEqual(changes, [("to_install", "local"), ("to_update", "dep"), ("to_remove", "old")])
-            self.assertEqual(remote, expected)
+    @patch("pk_transaction.transaction")
+    def test_local_preview(self, transaction):
+        transaction.return_value = ([("to_install", "local"), ("to_update", "dep")], True)
+        self.assertEqual(debfile.plan_action("/tmp/local.deb", "local"), transaction.return_value)
+        transaction.assert_called_once_with("deb-install", ["/tmp/local.deb"])
+        debfile.plan_action("/tmp/local.deb", "local", remove=True)
+        transaction.assert_called_with("deb-remove", ["local"])
 
     def test_bidirectional_mapping(self):
         def unique(pairs):

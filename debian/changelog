@@ -1,3 +1,26 @@
+mintinstallpp (2026.12.19) zena; urgency=medium
+
+  [ B1ackOS ]
+  * Ask for the administrator password only after the user confirms
+    dependency changes. Cancel without prompting for a password.
+  * Use PackageKit to preview and apply local .deb installs and removals.
+  * Add Launchpad PPAs without software-properties-common. Accept PPA
+    names and pasted add-apt-repository commands. Select the newest
+    released Ubuntu version with packages for the system architecture.
+  * Store PPAs in /etc/apt/sources.list.d/mintinstall-ppa.list and keep
+    other new repositories in mintinstall.list. Use per-key files in
+    /etc/apt/keyrings and remove unused PPA keys when saving changes.
+  * Keep the scroll position when adding a repository. Offer to cancel,
+    discard or save changes when leaving software sources. Use blue for
+    both Save buttons and red for Don't Save.
+  * Fill missing translations in all 109 bundled locales and localize
+    authorization, PackageKit and repository errors.
+  * Update the application description in mintinstall-kde.desktop.
+  * Correct package dependencies by adding python3-requests and
+    recommending flathub or flatpak.
+
+ -- B1ackOS <support@b1ack.net>  Sat, 19 Dec 2026 20:38:02 +0400
+
 mintinstallpp (8.4.6-b1ack) zena; urgency=medium
 
   [ B1ackOS ]
