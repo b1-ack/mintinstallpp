@@ -699,6 +699,8 @@ class Application(Gtk.Application):
         self.review_cache = None
         self.current_pkginfo = None
         self.current_category = None
+        # Keep the originating category available when its search is unrestricted.
+        self.search_category = None
 
         self.flatpak_remote_categories = {}
 
@@ -1793,6 +1795,8 @@ class Application(Gtk.Application):
         self.searchentry.connect("changed", self.on_entry_text_changed)
         self.searchentry.connect("activate", self.on_search_entry_activated)
 
+        self.search_button = self.builder.get_object("search_button")
+        self.search_button.connect_object("clicked", self.on_search_entry_activated, self.searchentry)
         self.subsearch_toggle = self.builder.get_object("subsearch_toggle")
         self.subsearch_toggle.set_active(self.settings.get_boolean(prefs.SEARCH_IN_CATEGORY))
         self.subsearch_toggle.connect("toggled", self.on_subsearch_toggled)
@@ -1808,6 +1812,10 @@ class Application(Gtk.Application):
         # the start of the application.
 
         self.page_stack.set_visible_child_name(starting_page)
+        self.page_stack.connect("notify::visible-child", self.update_back_button_visibility)
+        self.page_stack.connect("notify::visible-child", self.update_search_button)
+        self.update_back_button_visibility(self.page_stack)
+        self.update_search_button(self.page_stack)
 
         self.addons_listbox = self.builder.get_object("box_addons")
         self.addons_listbox.set_header_func(list_header_func, None)
@@ -2750,9 +2758,10 @@ class Application(Gtk.Application):
         return pkginfo.refid.startswith("app/")
 
     def update_conditional_widgets(self):
+        self.update_search_button(self.page_stack)
+
         if not self.gui_ready:
             self.installed_menuitem.set_sensitive(False)
-            self.subsearch_toggle.set_sensitive(False)
             return
 
         sensitive = len(self.installed_category.pkginfos) > 0 \
@@ -2761,10 +2770,14 @@ class Application(Gtk.Application):
 
         self.installed_menuitem.set_sensitive(sensitive)
 
-        sensitive = self.current_category is not None \
-                    and self.page_stack.get_visible_child_name() == self.PAGE_LIST
+    def update_search_button(self, stack, _property=None):
+        in_category = (self.search_category is not None
+                       and stack.get_visible_child_name() in (self.PAGE_LIST, self.PAGE_SEARCHING))
 
-        self.subsearch_toggle.set_sensitive(sensitive)
+        self.subsearch_toggle.set_visible(in_category)
+        self.search_button.set_visible(not in_category)
+        self.subsearch_toggle.set_sensitive(self.gui_ready)
+        self.search_button.set_sensitive(self.gui_ready)
 
     def refresh_if_pending(self):
         if self.refresh_pending and not self.operations.jobs:
@@ -3102,16 +3115,18 @@ class Application(Gtk.Application):
     def on_subsearch_toggled(self, button):
         self.settings.set_boolean(prefs.SEARCH_IN_CATEGORY, button.get_active())
 
-        if button.get_active():
-            return
-        else:
-            self.on_search_changed(self.searchentry)
+        self.on_search_entry_activated(self.searchentry)
 
     def on_search_entry_activated(self, searchentry):
         terms = searchentry.get_text()
+        if not terms:
+            return
 
-        if terms != "":
-            self.show_search_results(terms)
+        if self.search_changed_timer > 0:
+            GLib.source_remove(self.search_changed_timer)
+            self.search_changed_timer = 0
+
+        self.show_search_results(terms)
 
     def on_entry_text_changed(self, entry):
         if self.search_changed_timer > 0:
@@ -3126,8 +3141,9 @@ class Application(Gtk.Application):
             return False
         terms = searchentry.get_text()
 
-        if self.subsearch_toggle.get_active() and self.current_category is not None and terms == "":
-            self.show_category(self.current_category)
+        if (terms == "" and self.search_category is not None
+                and self.page_stack.get_visible_child_name() in (self.PAGE_LIST, self.PAGE_SEARCHING)):
+            self.show_category(self.search_category)
         elif terms != "" and len(terms) >= 3:
             self.show_search_results(terms)
 
@@ -3773,6 +3789,9 @@ class Application(Gtk.Application):
     def on_back_button_clicked(self, button):
         self.go_back_action()
 
+    def update_back_button_visibility(self, stack, _property=None):
+        self.back_button.set_visible(stack.get_visible_child_name() != self.PAGE_LANDING)
+
     def discard_preview(self):
         # A preview belongs to the details page. Once queued, the job owns it.
         if (self.current_task and not self.operations.contains(self.current_task.pkginfo.pkg_hash)
@@ -3811,6 +3830,7 @@ class Application(Gtk.Application):
             self.searchentry.grab_focus()
             self.searchentry.set_text("")
             self.current_category = None
+            self.search_category = None
             if self.one_package_idle_timer > 0:
                 GLib.source_remove(self.one_package_idle_timer)
                 self.one_package_idle_timer = 0
@@ -3845,12 +3865,16 @@ class Application(Gtk.Application):
     def show_category(self, category):
         if not self.can_leave_sources(self.show_category, category):
             return
+        if self.search_idle_timer > 0:
+            GLib.source_remove(self.search_idle_timer)
+            self.search_idle_timer = 0
         self.current_pkginfo = None
 
         cat_box = self.builder.get_object("box_cat_label")
         label = self.builder.get_object("label_cat_name")
 
         self.current_category = category
+        self.search_category = category
 
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
         self.previous_page = self.PAGE_LANDING
@@ -3909,7 +3933,8 @@ class Application(Gtk.Application):
 
     @print_timing
     def show_search_results(self, terms):
-        if not self.gui_ready or self.page_stack.get_visible_child_name() == self.PAGE_SOURCES:
+        page = self.page_stack.get_visible_child_name()
+        if not self.gui_ready or page == self.PAGE_SOURCES:
             return False
 
         label = self.builder.get_object("box_cat_label")
@@ -3922,20 +3947,19 @@ class Application(Gtk.Application):
         for child in self.flowbox_applications.get_children():
             child.destroy()
 
-        if self.subsearch_toggle.get_active()  \
-            and self.current_category is not None \
-                and self.page_stack.get_visible_child_name() == self.PAGE_LIST:
-            listing = self.current_category.pkginfos
-        else:
-            listing = self.installer.cache.values()
-            self.current_category = None
+        if page not in (self.PAGE_LIST, self.PAGE_SEARCHING):
+            self.search_category = None
+
+        self.current_category = self.search_category if self.subsearch_toggle.get_active() else None
+        listing = self.current_category.pkginfos if self.current_category is not None else self.installer.cache.values()
 
         subcat_box = self.builder.get_object("box_subcategories")
         subcat_box.hide()
         self.back_button.set_sensitive(True)
         self.previous_page = self.PAGE_LANDING
-        if self.page_stack.get_visible_child_name() != self.PAGE_SEARCHING:
+        if page != self.PAGE_SEARCHING:
             self.page_stack.set_visible_child_name(self.PAGE_SEARCHING)
+        self.update_conditional_widgets()
 
         termsUpper = terms.upper()
         termsSplit = re.split(r'\W+', termsUpper)
@@ -4025,6 +4049,7 @@ class Application(Gtk.Application):
             return
         self.page_stack.set_visible_child_name(self.PAGE_LIST)
         self.show_packages(results, from_search=True)
+        self.update_conditional_widgets()
 
     def show_preferred_package(self, pkginfo, previous_page):
         # Only catalog and AppStream navigation choose a source automatically.

@@ -373,6 +373,10 @@
     <property name="can-focus">False</property>
     <property name="icon-name">xsi-category-search-symbolic</property>
   </object>
+  <object class="GtkImage" id="search_image">
+    <property name="visible">True</property>
+    <property name="icon-name">xsi-edit-find-symbolic</property>
+  </object>
   <object class="GtkWindow" id="main_window">
     <property name="can-focus">False</property>
     <property name="window-position">center</property>
@@ -2379,7 +2383,7 @@
             </child>
             <child>
               <object class="GtkToggleButton" id="subsearch_toggle">
-                <property name="visible">True</property>
+                <property name="no-show-all">True</property>
                 <property name="can-focus">True</property>
                 <property name="receives-default">False</property>
                 <property name="tooltip-text" translatable="yes">Limit search to current listing</property>
@@ -2389,6 +2393,21 @@
                 <property name="expand">False</property>
                 <property name="fill">True</property>
                 <property name="position">1</property>
+              </packing>
+            </child>
+            <child>
+              <object class="GtkButton" id="search_button">
+                <property name="visible">True</property>
+                <property name="no-show-all">True</property>
+                <property name="can-focus">True</property>
+                <property name="receives-default">False</property>
+                <property name="tooltip-text" translatable="yes">Search the catalog</property>
+                <property name="image">search_image</property>
+              </object>
+              <packing>
+                <property name="expand">False</property>
+                <property name="fill">True</property>
+                <property name="position">2</property>
               </packing>
             </child>
             <style>

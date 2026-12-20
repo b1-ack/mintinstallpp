@@ -1000,6 +1000,10 @@ msgstr ""
 msgid "Limit search to current listing"
 msgstr ""
 
+#: resources/mintinstall.glade.h:74
+msgid "Search the catalog"
+msgstr ""
+
 #: resources/package-tile.glade.h:2
 msgid "Package name"
 msgstr ""

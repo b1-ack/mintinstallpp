@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Merge queue.tsv and progress.tsv into the bundled gettext catalogs. Requires GNU gettext."""
+"""Merge the translation tables into the bundled gettext catalogs. Requires GNU gettext."""
 import gettext
 import io
 import json
@@ -17,7 +17,7 @@ def quote(text):
     return json.dumps(text, ensure_ascii=False)
 
 
-def compile_catalog(path, queued, active, counts, waiting, updating):
+def compile_catalog(path, queued, active, counts, waiting, updating, catalog_search):
     with path.open("rb") as stream:
         existing = gettext.GNUTranslations(stream)
     n = int(re.search(r"nplurals=(\d+)", existing.info()["plural-forms"])[1])
@@ -26,7 +26,8 @@ def compile_catalog(path, queued, active, counts, waiting, updating):
         forms *= n
     if len(forms) != n or not all(value.count("%d") == 1 for value in forms):
         raise ValueError(f"Invalid plural translations in {path}")
-    messages = {"Queued": queued, "In progress": active, "Waiting": waiting, "Updating": updating}
+    messages = {"Queued": queued, "In progress": active, "Waiting": waiting, "Updating": updating,
+                "Search the catalog": catalog_search}
     source = subprocess.check_output(["msgunfmt", "--no-wrap", path], encoding="utf-8")
     keys = {f"msgid {quote(key)}" for key in [*messages, SINGULAR]}
     blocks = [block for block in source.strip().split("\n\n")
@@ -58,6 +59,9 @@ def compile_catalog(path, queued, active, counts, waiting, updating):
 
 def main():
     catalogs = {p.parents[1].name: p for p in CATALOGS.glob("*/LC_MESSAGES/mintinstallpp.mo")}
+    catalog_search = dict(line.split("\t", 1)
+                          for line in (HERE / "search.tsv").read_text(encoding="utf-8").splitlines()
+                          if line and not line.startswith("#"))
     progress = {}
     for line in (HERE / "progress.tsv").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
@@ -69,11 +73,14 @@ def main():
             continue
         language, queued, active, counts = line.split("\t")
         path = catalogs.pop(language)
-        results[path] = compile_catalog(path, queued, active, counts, *progress.pop(language))
+        results[path] = compile_catalog(path, queued, active, counts, *progress.pop(language),
+                                        catalog_search.pop(language))
     if catalogs:
         raise ValueError(f"Missing locales: {list(catalogs)}")
     if progress:
         raise ValueError(f"Unknown progress locales: {list(progress)}")
+    if catalog_search:
+        raise ValueError(f"Unknown search locales: {list(catalog_search)}")
     for path, data in results.items():
         if data != path.read_bytes():
             path.write_bytes(data)

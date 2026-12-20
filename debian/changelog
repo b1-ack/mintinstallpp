@@ -1,3 +1,13 @@
+mintinstallpp (8.4.6-b1ack+2026.12.20) zena; urgency=medium
+
+  [ B1ackOS ]
+  * Keep searches in the selected section while typing and refresh the
+    results immediately when the search scope changes.
+  * Show a catalog search button when browsing outside a section.
+  * Hide the Back button on the home page.
+
+ -- B1ackOS <support@b1ack.net>  Sun, 20 Dec 2026 04:11:20 +0400
+
 mintinstallpp (8.4.6-b1ack+2026.12.19) zena; urgency=medium
 
   [ B1ackOS ]
