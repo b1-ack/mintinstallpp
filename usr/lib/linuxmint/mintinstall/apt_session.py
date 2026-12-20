@@ -14,12 +14,20 @@ class AuthorizationCancelled(Exception):
     pass
 
 
+class DownloadCancelled(Exception):
+    pass
+
+
 class AptSession:
     def __init__(self, previous=None):
         self.previous = previous
         self.process = None
         self.closed = False
         self.ready = False
+        self._write_lock = threading.Lock()
+        self._active = False
+        self._authorizing = False
+        self._authorization_cancelled = False
 
     def _read(self):
         line = self.process.stdout.readline()
@@ -32,40 +40,84 @@ class AptSession:
             raise RuntimeError(_("APT worker stopped (exit %d)") % status)
         return json.loads(line)
 
+    def _authorize(self, progress):
+        if self.process is None:
+            with self._write_lock:
+                self.process = subprocess.Popen(
+                    ["/usr/bin/pkexec", "--disable-internal-agent", HELPER],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True)
+                self._authorizing = True
+
+        try:
+            if self._authorizing and progress:
+                progress(None, -1, "authorize", True)
+            if self._read() != {"ready": True}:
+                raise RuntimeError(_("Unexpected APT worker response"))
+        finally:
+            with self._write_lock:
+                self._authorizing = False
+                cancelled = self._authorization_cancelled
+                self._authorization_cancelled = False
+            if cancelled:
+                # The helper may have started just as Cancel was pressed.
+                # Close its pipe without sending a package command.
+                process, self.process = self.process, None
+                process.stdin.close()
+                process.stdout.close()
+                process.wait()
+                raise AuthorizationCancelled() from None
+        self.ready = True
+
+    def cancel_authorization(self):
+        with self._write_lock:
+            if self._authorizing:
+                self._authorization_cancelled = True
+                try:
+                    self.process.terminate()
+                except (ProcessLookupError, PermissionError):
+                    pass
+
     def run(self, action, targets, progress=None):
         """Blocking. Only the job at the head of the FIFO may send a request."""
-        # Queued jobs may still be resolving dependencies or awaiting confirmation.
-        # Start pkexec only for the first command that actually needs privileges.
         if self.closed:
             raise RuntimeError(_("APT session is closed"))
-        # Wait for the previous worker to exit before dispatching.
         if self.previous:
             self.previous.join()
             self.previous = None
-        if self.process is None:
-            self.process = subprocess.Popen(
-                ["/usr/bin/pkexec", "--disable-internal-agent", HELPER],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True)
-
         if not self.ready:
-            if self._read() != {"ready": True}:
-                raise RuntimeError(_("Unexpected APT worker response"))
-            self.ready = True
+            self._authorize(progress)
 
         request = json.dumps([action, targets]).encode("ascii") + b"\n"
-        self.process.stdin.write(request)
-        self.process.stdin.flush()
-        while True:
-            reply = self._read()
-            if "progress" in reply:
-                if progress:
-                    progress(*reply["progress"])
-                continue
-            if "error" in reply:
-                raise RuntimeError(reply["error"])
-            if reply != {"done": True}:
-                raise RuntimeError(_("Invalid APT worker response"))
-            return
+        with self._write_lock:
+            self.process.stdin.write(request)
+            self.process.stdin.flush()
+            self._active = True
+        try:
+            while True:
+                reply = self._read()
+                if "progress" in reply:
+                    if progress:
+                        progress(*reply["progress"])
+                    continue
+                if reply == {"cancelled": True}:
+                    raise DownloadCancelled()
+                if "error" in reply:
+                    raise RuntimeError(reply["error"])
+                if reply != {"done": True}:
+                    raise RuntimeError(_("Invalid APT worker response"))
+                return
+        finally:
+            with self._write_lock:
+                self._active = False
+
+    def cancel_download(self):
+        with self._write_lock:
+            if self._active:
+                try:
+                    self.process.stdin.write(b'"cancel"\n')
+                    self.process.stdin.flush()
+                except BrokenPipeError:
+                    pass
 
     def close(self):
         self.closed = True

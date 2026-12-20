@@ -21,6 +21,29 @@ mintinstallpp (8.4.6-b1ack+2026.12.19) zena; urgency=medium
   * Prefer APT in search results and on the home page. When opening
     an app from the catalog or AppStream, use the installed version
     and choose APT if both or neither are installed.
+  * Show Cancel alongside download progress for APT, local .deb and
+    Flatpak. Show installation status when packages are being applied.
+  * Show progress beside the rating on active package tiles.
+  * Run APT and Flatpak in independent queues. Resolve and confirm
+    dependency changes when a package is submitted.
+  * Open package details faster by deferring review and screenshot
+    rendering and avoiding redundant work while building search results.
+  * Keep Cancel and status text above one progress bar across
+    authorization, download and installation. Localize the progress
+    states in all bundled languages.
+  * Limit image caching, discard stale image requests and validate
+    screenshots before caching them. Restore the Flatpak source label
+    when its remote is missing from the catalog.
+  * Include unused dependencies in the confirmation for local .deb removal.
+  * Match the local .deb progress bar and Cancel button to the Install button width.
+  * Remove the gap above the source selector when progress is hidden.
+  * Use the same progress display for catalog and local .deb operations.
+    Show Waiting during the password prompt and Cancel during downloads.
+  * Suppress success notices after local .deb actions.
+  * Confirm dependency and other package changes before authorization.
+    Skip confirmation when only the selected package changes.
+  * Keep Waiting above the progress bar until installation or removal
+    begins when the Cancel button is unavailable.
 
  -- B1ackOS <support@b1ack.net>  Sat, 19 Dec 2026 20:38:02 +0400
 

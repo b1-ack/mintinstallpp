@@ -185,12 +185,23 @@
                 <property name="halign">end</property>
                 <property name="valign">end</property>
                 <child>
+                  <object class="GtkProgressBar" id="activity_progress">
+                    <property name="no-show-all">True</property>
+                    <property name="valign">center</property>
+                    <property name="margin-end">8</property>
+                  </object>
+                  <packing>
+                    <property name="expand">True</property>
+                    <property name="fill">True</property>
+                    <property name="position">0</property>
+                  </packing>
+                </child>
+                <child>
                   <object class="GtkBox" id="review_info_box">
                     <property name="can-focus">False</property>
                     <property name="no-show-all">True</property>
                     <property name="halign">end</property>
                     <property name="valign">center</property>
-                    <property name="hexpand">True</property>
                     <property name="spacing">3</property>
                     <child>
                       <object class="GtkLabel" id="num_reviews_label">
@@ -231,7 +242,7 @@
                   <packing>
                     <property name="expand">False</property>
                     <property name="fill">True</property>
-                    <property name="position">0</property>
+                    <property name="position">1</property>
                   </packing>
                 </child>
                 <child>
@@ -241,7 +252,6 @@
                     <property name="tooltip-text" translatable="yes">Unverified Flatpak</property>
                     <property name="halign">end</property>
                     <property name="valign">center</property>
-                    <property name="hexpand">True</property>
                     <child>
                       <object class="GtkImage">
                         <property name="visible">True</property>
@@ -261,7 +271,7 @@
                   <packing>
                     <property name="expand">False</property>
                     <property name="fill">True</property>
-                    <property name="position">1</property>
+                    <property name="position">2</property>
                   </packing>
                 </child>
               </object>

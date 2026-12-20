@@ -2,6 +2,8 @@
 import os
 import sys
 import time
+import tempfile
+import gettext
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ class QueueWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(LIB))
+        import pk_transaction
         import gi
         gi.require_version("Gtk", "3.0")
         from gi.repository import Gtk
@@ -24,6 +27,8 @@ class QueueWindowTests(unittest.TestCase):
         cls.m = mintinstall
         cls.app = mintinstall.Application()
         cls.app.create_window(cls.app.PAGE_LOADING)
+        cls.app.build_deb_page()
+        cls.app.main_window.show()
         cls.app.gui_ready = True
 
     @classmethod
@@ -46,7 +51,12 @@ class QueueWindowTests(unittest.TestCase):
             (self.m.installer._apt, "get_apt_cache", lambda: self.cache),
             (self.m.installer._apt, "sync_cache_installed_states", lambda: None),
             (app, "finish_package_action", Mock()),
+            (app, "download_blocked", Mock(return_value=False)),
             (app, "confirm_changes", Mock(return_value=True)),
+            (self.m, "apt_preview", Mock(side_effect=lambda action, names:
+                 ([("to_install" if action == "install" else "to_remove", names[0]),
+                   ("to_install", "dep")], False))),
+            (sys.modules["pk_transaction"], "transaction", Mock(return_value=([], False))),
             (self.m.dialogs, "show_error", Mock()),
             (sys.modules["operations"], "AptSession", Mock(return_value=self.worker)),
         ]:
@@ -96,31 +106,308 @@ class QueueWindowTests(unittest.TestCase):
         app.current_pkginfo = None
         self.assertTrue(app.operations.contains(info.pkg_hash))
 
-    def test_install_and_remove_while_backend_busy(self):
+    def test_install_and_remove_confirm_while_backend_busy(self):
         for first in ["remove", "install"]:
             with self.subTest(first=first):
                 self.installed.clear()
                 self.actions.clear()
+                self.app.confirm_changes.reset_mock()
                 self.click(self.info[0], first)
                 self.click(self.info[1], "install")
                 self.click(self.info[2], "remove")
                 self.assertEqual(self.app.operations.packages(), self.info)
                 self.assertFalse(self.pending)
-                self.wait_for(lambda: self.pending)
-                self.resolve("install")
-                self.wait_for(lambda: self.pending)
-                self.resolve("remove")
                 self.wait_for(lambda: not self.app.operations.jobs)
+                self.assertEqual(self.app.confirm_changes.call_count, 3)
                 self.assertEqual(self.actions, [first, "install", "remove"])
+
+    def test_single_change_skips_confirmation(self):
+        confirm = type(self.app).confirm_changes.__get__(self.app)
+        with patch.object(self.m.dialogs, "ChangesConfirmDialog") as dialog:
+            self.assertTrue(confirm([("to_install", "app")]))
+            self.assertTrue(confirm([("to_remove", "app")]))
+            dialog.assert_not_called()
+
+    def test_dependency_confirmation_precedes_apt_worker(self):
+        app = self.app
+        package = self.info[0]
+        confirm = type(app).confirm_changes.__get__(app)
+        order = []
+
+        def answer(dialog):
+            self.worker.run.assert_not_called()
+            order.append("confirm")
+            return self.m.Gtk.ResponseType.OK
+
+        self.worker.run.side_effect = lambda *args: order.append("execute")
+        app.current_pkginfo = package
+        with patch.object(app, "confirm_changes", confirm), patch.object(self.m.dialogs.ChangesConfirmDialog, "run", answer):
+            for action, changes in (("install", "to_install"), ("remove", "to_remove")):
+                with self.subTest(action=action):
+                    if action == "remove":
+                        self.installed.add(package.name)
+                    task = self.m.installer.InstallerTask(package, app.installer, None, None,
+                                                         None, None, None, None)
+                    task.type = action
+                    task.info_ready_status = task.STATUS_OK
+                    setattr(task, changes, [self.m.DebChangeEntry(package.name), self.m.DebChangeEntry("dep")])
+                    self.assertTrue(app.queue_task(task))
+                    self.wait_for(lambda: not app.operations.jobs)
+                    self.assertEqual(order, ["confirm", "execute"])
+                    self.worker.run.reset_mock()
+                    order.clear()
+        app.current_pkginfo = None
+
+    def test_declining_flatpak_dependencies_does_not_execute(self):
+        app = self.app
+        info = SimpleNamespace(pkg_hash="fp:test", name="app", refid="app/test/x86_64/stable",
+                               branch="stable", arch="x86_64", remote="flathub")
+        confirm = type(app).confirm_changes.__get__(app)
+        task = self.m.installer.InstallerTask(info, app.installer, None, None, None, None, None, None)
+        task.to_install = [self.m.DebChangeEntry(info.name), self.m.DebChangeEntry("runtime")]
+        task.info_ready_status = task.STATUS_OK
+        with patch.object(app, "confirm_changes", confirm), \
+             patch.object(self.m.dialogs.ChangesConfirmDialog, "run",
+                          return_value=self.m.Gtk.ResponseType.CANCEL) as dialog, \
+             patch.object(app.installer, "execute_task") as execute:
+            self.assertFalse(app.queue_task(task))
+            dialog.assert_called_once()
+            execute.assert_not_called()
 
     def test_changed_state_never_reverses_requested_action(self):
         end = []
         self.app.operations.add([self.info[0]], lambda job, done: end.append(done))
         self.click(self.info[1], "install")
-        self.click(self.info[2], "remove")
+        self.wait_for(lambda: self.app.confirm_changes.called)
+        self.installed.add(self.info[1].name)
         end[0]()
-        self.resolve("remove")
-        self.resolve("remove", "forbidden")
-        self.m.dialogs.show_error.assert_called_once()
         self.assertFalse(self.actions)
         self.assertFalse(self.app.operations.jobs)
+
+    def test_cancel_button_keeps_details_progress_visible(self):
+        app = self.app
+        info = self.info[0]
+        cancel = Mock()
+        app.current_pkginfo = info
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        app.operations.add([info], lambda job, done: None)
+        job = app.operations.head()
+        bar = app.builder.get_object("application_progress")
+        action_stack = app.builder.get_object("action_stack")
+
+        app.set_operation_progress(job, -1, "prepare", None)
+        self.assertEqual(app.progress_label.get_text(), gettext.gettext("Waiting"))
+        app.set_operation_progress(job, -1, "authorize", None)
+        self.assertFalse(app.download_cancel_button.get_child_visible())
+        self.assertEqual(app.progress_label.get_text(), gettext.gettext("Waiting"))
+        app.set_operation_progress(job, 42, "download", cancel)
+        self.assertEqual(action_stack.get_visible_child_name(), "progress")
+        self.assertTrue(app.download_cancel_button.get_child_visible())
+        self.assertTrue(bar.is_visible())
+        self.assertEqual(bar.get_fraction(), .21)
+        app.download_cancel_button.clicked()
+        cancel.assert_called_once()
+        self.assertFalse(app.download_cancel_button.get_sensitive())
+        self.assertTrue(bar.is_visible())
+
+        app.set_operation_progress(job, 0, "apply", None)
+        self.assertEqual(bar.get_fraction(), .50)
+        app.set_operation_progress(job, 78, "apply", None)
+        self.assertFalse(app.download_cancel_button.get_child_visible())
+        self.assertTrue(bar.is_visible())
+        self.assertEqual(bar.get_fraction(), .89)
+        self.assertEqual(app.progress_label.get_text(), gettext.gettext("Installing"))
+        job.finish()
+        app.current_pkginfo = None
+
+    def test_waiting_stays_visible_until_removal_starts(self):
+        app = self.app
+        info = self.info[0]
+        app.current_pkginfo = info
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        app.operations.add([info], lambda job, done: None, "remove")
+        job = app.operations.head()
+        bar = app.builder.get_object("application_progress")
+
+        for phase in ("authorize", "prepare"):
+            app.set_operation_progress(job, -1, phase, None)
+            self.assertEqual(app.progress_label.get_text(), gettext.gettext("Waiting"))
+            self.assertFalse(app.download_cancel_button.get_child_visible())
+            self.assertTrue(bar.is_visible())
+
+        app.set_operation_progress(job, 15, "apply", None)
+        self.assertEqual(app.progress_label.get_text(), gettext.gettext("Removing"))
+        self.assertTrue(bar.is_visible())
+        self.assertEqual(bar.get_fraction(), .15)
+        job.finish()
+        app.current_pkginfo = None
+
+    def test_local_download_uses_button_and_progress_together(self):
+        app = self.app
+        info = self.info[0]
+        app.current_deb_package = info.name
+        app.current_deb_path = "/tmp/package.deb"
+        app.page_stack.set_visible_child_name(app.PAGE_DEB)
+        row = app.deb_action_box
+        allocation = self.m.Gdk.Rectangle()
+        allocation.width, allocation.height = 620, 64
+        app.deb_install_button.show()
+        row.size_allocate(allocation)
+        install_width = app.deb_install_button.get_allocated_width()
+        cancel = Mock()
+        app.operations.add([info], lambda job, done: None, "deb-install")
+        job = app.operations.head()
+        job.deb_path = app.current_deb_path
+
+        app.set_operation_progress(job, -1, "authorize", None)
+        self.assertEqual(app.deb_progress_label.get_text(), gettext.gettext("Waiting"))
+        self.assertIs(app.deb_progress_status.get_visible_child(), app.deb_progress_label)
+        app.set_operation_progress(job, 35, "download", cancel)
+        self.assertIs(app.deb_progress_status.get_visible_child(), app.deb_cancel_button)
+        self.assertEqual(app.deb_progress_label.get_text(), "")
+        self.assertTrue(app.deb_progress.get_visible())
+        self.assertEqual(app.deb_progress.get_fraction(), .17)
+        row.size_allocate(allocation)
+        self.assertGreater(install_width, 1)
+        self.assertEqual(app.deb_cancel_button.get_allocated_width(), install_width)
+        self.assertEqual(app.deb_progress.get_allocated_width(), install_width)
+        app.deb_cancel_button.clicked()
+        cancel.assert_called_once()
+        app.set_operation_progress(job, -1, "download", None)
+        self.assertIs(app.deb_progress_status.get_visible_child(), app.deb_progress_label)
+        self.assertEqual(app.deb_progress_label.get_text(), gettext.gettext("Waiting"))
+        self.assertTrue(app.deb_progress.get_visible())
+        self.assertEqual(app.deb_progress.get_fraction(), .17)
+
+        app.set_operation_progress(job, 90, "apply", None)
+        self.assertIs(app.deb_progress_status.get_visible_child(), app.deb_progress_label)
+        self.assertEqual(app.deb_progress_label.get_text(), gettext.gettext("Installing"))
+        self.assertFalse(app.deb_status_label.get_visible())
+        self.assertTrue(app.deb_progress.get_visible())
+        row.size_allocate(allocation)
+        self.assertEqual(app.deb_progress.get_allocated_width(), install_width)
+        header = app.deb_progress_status.get_allocation()
+        self.assertLessEqual(header.y + header.height, app.deb_progress.get_allocation().y)
+        job.action = "deb-remove"
+        app.set_operation_progress(job, 90, "apply", None)
+        self.assertEqual(app.deb_progress_label.get_text(), gettext.gettext("Removing"))
+        job.finish()
+        app.current_deb_path = None
+        app.current_deb_package = None
+
+    def test_flatpak_download_progress_and_cancel(self):
+        app = self.app
+        info = SimpleNamespace(pkg_hash="fp:test", name="app", refid="app/test/x86_64/stable")
+        tx = Mock()
+        task = SimpleNamespace(
+            transaction=SimpleNamespace(transaction=tx, current_count=0, item_count=2),
+            client_progress_cb=None, cancel=Mock(),
+        )
+        progress = Mock()
+        progress.get_progress.return_value = 60
+        progress.get_is_estimating.return_value = False
+        progress.get_status.return_value = "Downloading files: 6/10 5 MB"
+        operation = Mock()
+        operation.get_ref.return_value = info.refid
+        app.current_pkginfo = info
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        with patch.object(app.installer, "execute_task"):
+            app.operations.add([info], lambda job, done: app.run_flatpak_job(job, task, done, Mock()))
+        new_operation = tx.connect.call_args_list[0][0][1]
+        new_operation(tx, operation, progress)
+        self.wait_for(lambda: app.download_cancel_button.get_child_visible())
+        self.assertEqual(app.builder.get_object("application_progress").get_fraction(), .30)
+        app.download_cancel_button.clicked()
+        task.cancel.assert_called_once()
+        task.client_finished_cb(task)
+        app.current_pkginfo = None
+
+    def test_image_ignores_result_from_previous_card(self):
+        imaging = self.m.imaging
+        with tempfile.TemporaryDirectory() as directory:
+            filename = str(Path(directory) / "icon.png")
+            pixbuf = self.m.GdkPixbuf.Pixbuf.new(self.m.GdkPixbuf.Colorspace.RGB, False, 8, 12, 12)
+            pixbuf.fill(0xff5500ff)
+            pixbuf.savev(filename, "png", [], [])
+            image = imaging.AsyncImage(filename, 12, 12)
+            old_request = image.cancellable
+            image.set_icon_string(filename, 12, 12)
+            self.assertTrue(old_request.is_cancelled())
+            image._display(None, filename, 12, 1, old_request)
+            self.wait_for(lambda: image.get_storage_type() == self.m.Gtk.ImageType.SURFACE)
+            image.destroy()
+
+    def test_local_success_clears_progress_and_status(self):
+        app = self.app
+        app.deb_progress_box.show()
+        app.deb_status_label.show()
+
+        with patch.object(app, "refresh_deb_state") as refresh:
+            app.on_deb_action_finished(None)
+            refresh.assert_called_once_with()
+
+        self.assertFalse(app.deb_progress_box.get_visible())
+        self.assertFalse(app.deb_status_label.get_visible())
+
+    def test_local_removal_confirms_dependencies_before_start(self):
+        app = self.app
+        name = self.info[0].name
+        app.current_deb_package = name
+        app.current_deb_path = "/tmp/package.deb"
+        changes = [("to_remove", "unused-dependency")]
+        app.confirm_changes.return_value = False
+        with patch.object(app, "apt_info", return_value=self.info[0]), \
+             patch.object(app, "refresh_deb_state"), \
+             patch.object(self.m.debfile, "plan_action", return_value=(changes, False)):
+            app.start_deb_action(remove=True)
+            self.wait_for(lambda: not app.operations.jobs)
+            app.confirm_changes.assert_called_once_with([("to_remove", name), *changes])
+            self.worker.run.assert_not_called()
+        app.current_deb_package = None
+        app.current_deb_path = None
+
+    def test_tile_progress_stops_before_rating(self):
+        app = self.app
+        info = self.info[0]
+        builder = self.m.load_builder("package-tile.glade")
+        tile = SimpleNamespace(pkginfo=info, builder=builder, installed_mark=builder.get_object("installed_mark"))
+        rating = builder.get_object("review_info_box")
+        rating.show()
+        app.operations.add([info], lambda job, done: None)
+        job = app.operations.head()
+        job.percentage = 100
+        app.mark_activity_tile(tile)
+
+        row = builder.get_object("bottom_row")
+        allocation = self.m.Gdk.Rectangle()
+        allocation.width, allocation.height = 400, 48
+        row.size_allocate(allocation)
+        bar = builder.get_object("activity_progress")
+        self.assertEqual(bar.get_fraction(), 1)
+        bar_bounds, rating_bounds = bar.get_allocation(), rating.get_allocation()
+        self.assertGreater(bar_bounds.width, 1)
+        self.assertLessEqual(bar_bounds.x + bar_bounds.width, rating_bounds.x)
+        job.finish()
+
+    def test_other_source_does_not_reserve_progress_height(self):
+        app = self.app
+        apt_info = self.info[0]
+        flatpak_info = SimpleNamespace(pkg_hash="fp:test", name="app", refid="app/test/x86_64/stable",
+                                       branch="stable", arch="x86_64", remote="flathub")
+        app.current_pkginfo = apt_info
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        app.operations.add([apt_info], lambda job, done: None)
+        job = app.operations.head()
+        app.set_operation_progress(job, 40, "download", Mock())
+
+        stack = app.builder.get_object("action_stack")
+        progress_height = stack.get_preferred_height()[1]
+        app.current_pkginfo = flatpak_info
+        app.prepare_package_actions(flatpak_info)
+        self.resolve("install")
+
+        self.assertEqual(stack.get_visible_child_name(), "action")
+        self.assertEqual(stack.get_preferred_height(), app.builder.get_object("button_box").get_preferred_height())
+        self.assertLess(stack.get_preferred_height()[1], progress_height)
+        job.finish()
+        app.current_pkginfo = None

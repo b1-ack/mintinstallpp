@@ -3,6 +3,8 @@
 import os
 import requests
 import logging
+import tempfile
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from gi.repository import GObject, Gtk, GLib, Gio, Gdk, GdkPixbuf
@@ -23,7 +25,8 @@ SCREENSHOT_WIDTH = 624
 MAX_THREADS = 2
 
 threadpool = ThreadPoolExecutor(max_workers=MAX_THREADS, thread_name_prefix="mintinstall-images")
-icon_surface_cache = {}
+icon_surface_cache = OrderedDict()
+MAX_CACHED_ICONS = 256
 scale_widget = None
 
 def clear_cache():
@@ -44,15 +47,12 @@ def key(string, size, scale):
     return f"{string}_{size}@{scale}"
 
 def get_icon(string, size):
-    icon = None
-
-    try:
-        surface = icon_surface_cache[key(string, size, get_scale_factor())]
-        icon = Gtk.Image.new_from_surface(surface)
-    except Exception as e:
-        icon = AsyncImage(string, size, size, cache=True)
-
-    return icon
+    cache_key = key(string, size, get_scale_factor())
+    surface = icon_surface_cache.get(cache_key)
+    if surface is None:
+        return AsyncImage(string, size, size, cache=True)
+    icon_surface_cache.move_to_end(cache_key)
+    return Gtk.Image.new_from_surface(surface)
 
 def get_image_for_screenshot(string, width, height):
     return AsyncImage(string, width, height)
@@ -69,11 +69,7 @@ class AsyncImage(Gtk.Image):
         self.req_width = width
         self.req_height = height
 
-        self.path = None
         self.cancellable = None
-        self.loader = None
-        self.width = 1
-        self.height = 1
         self.cached = cache
 
         self.connect("destroy", self.on_destroyed)
@@ -86,137 +82,82 @@ class AsyncImage(Gtk.Image):
             self.cancellable.cancel()
 
     def set_icon_string(self, icon_string, width=DETAILS_ICON_SIZE, height=DETAILS_ICON_SIZE):
-        theme = Gtk.IconTheme.get_default()
-
-        self.original_width = width
-        self.original_height = height
-
-        # This keeps the icon's space occupied until loaded.
-        self.set_size_request(width, height)
-
-        self.load_scale = get_scale_factor(self)
-
-        if width != -1:
-            self.width = width * self.load_scale
-        else:
-            self.width = width
-
-        if height != -1:
-            self.height = height * self.load_scale
-        else:
-            self.height = height
-
+        if self.cancellable:
+            self.cancellable.cancel()
         self.cancellable = None
-        file = None
-
-        if os.path.isabs(icon_string):
-            self.path = icon_string
-            file = Gio.File.new_for_path(self.path)
-        elif icon_string.startswith("http"):
-            self.path = icon_string
-            file = Gio.File.new_for_uri(self.path)
-        elif theme.has_icon(icon_string):
-            self.width = width
-            self.height = height
-            self.set_size_request(width, height)
-            self.set_from_icon_name(icon_string, Gtk.IconSize.DIALOG)
-            self.set_pixel_size(self.height)
-            self.emit("image-loaded")
-            return
-
-        if file:
+        self.icon_string = icon_string
+        self.clear()
+        self.set_size_request(width, height)
+        scale = get_scale_factor(self)
+        remote = icon_string.startswith(("http://", "https://"))
+        if (not remote and not os.path.isabs(icon_string) and
+                not Gtk.IconTheme.get_default().has_icon(icon_string)):
+            icon_string = FALLBACK_PACKAGE_ICON_PATH
+        if remote or os.path.isabs(icon_string):
             self.cancellable = Gio.Cancellable()
-            threadpool.submit(self._fetch_url_thread, file)
+            threadpool.submit(self._load, icon_string, width, height, scale, self.cancellable, remote)
         else:
-            self.set_icon_string(FALLBACK_PACKAGE_ICON_PATH, self.original_width, self.original_height)
+            self.set_from_icon_name(icon_string, Gtk.IconSize.DIALOG)
+            self.set_pixel_size(height)
+            self.emit("image-loaded")
 
-    def _fetch_url_thread(self, file):
-        data = None
-        if file.get_uri().startswith("http"):
-            try:
-                r = requests.get(file.get_uri(), stream=True, timeout=10)
-
-                if self.cancellable.is_cancelled():
-                    return
-
-                bdata = b''
-                for chunk in r.iter_content(chunk_size=1024):
-                    if chunk:
-                        bdata += chunk
-
-                data = bdata
-            except Exception as e:
-                print("load image failed")
-                GLib.idle_add(self.emit_image_failed, str(e))
-                return
-        else:
-            try:
-                success, contents, etag = file.load_contents(self.cancellable)
-                data = bytes(contents)
-            except GLib.Error as e:
-                if e.code != Gio.IOErrorEnum.CANCELLED:
-                    GLib.idle_add(self.emit_image_failed, e.message)
-                return
-
-        stream = Gio.MemoryInputStream.new_from_data(data, None)
-
-        if self.cancellable.is_cancelled():
+    def _load(self, source, width, height, scale, cancellable, remote):
+        if cancellable.is_cancelled():
             return
-
-        if stream:
-            GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(stream,
-                                                            self.width,
-                                                            self.height,
-                                                            True,
-                                                            self.cancellable,
-                                                            self.on_pixbuf_created)
-        else:
-            GLib.idle_add(self.emit_image_failed)
-
-    def emit_image_failed(self, message=None):
-        print("AsyncIcon could not read icon file contents for loading (%s): %s" % (self.path, message))
-
-        self.cancellable.cancel()
-        self.set_icon_string(FALLBACK_PACKAGE_ICON_PATH, self.original_width, self.original_height)
-        self.emit("image-failed")
-
-    def on_pixbuf_created(self, stream, result, data=None):
-        if self.cancellable.is_cancelled():
-            stream.close()
-            return
-
         try:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(result)
+            if remote:
+                with requests.get(source, stream=True, timeout=5) as response:
+                    response.raise_for_status()
+                    data = bytearray()
+                    for chunk in response.iter_content(chunk_size=16384):
+                        if cancellable.is_cancelled():
+                            return
+                        data.extend(chunk)
+                    stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(bytes(data)))
+            else:
+                stream = Gio.File.new_for_path(source).read(cancellable)
+            try:
+                pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(
+                    stream, width * scale if width > 0 else -1,
+                    height * scale if height > 0 else -1, True, cancellable)
+            finally:
+                stream.close(None)
+        except (GLib.Error, requests.RequestException):
+            pixbuf = None
+        if not cancellable.is_cancelled():
+            GLib.idle_add(self._display, pixbuf, source, height, scale, cancellable)
 
-            if pixbuf:
-                self.width = pixbuf.get_width() / self.load_scale
-                self.height = pixbuf.get_height() / self.load_scale
-                surface = Gdk.cairo_surface_create_from_pixbuf(pixbuf,
-                                                               self.load_scale,
-                                                               self.get_window())
-                if self.cached:
-                    icon_surface_cache[key(self.icon_string, self.req_height, self.load_scale)] = surface
-
-                self.set_from_surface(surface)
-        except GLib.Error as e:
-            self.emit_image_failed(e.message)
+    def _display(self, pixbuf, source, height, scale, cancellable):
+        if cancellable is not self.cancellable or cancellable.is_cancelled():
+            return
+        if pixbuf is None:
+            self.set_from_icon_name("image-missing", Gtk.IconSize.DIALOG)
+            self.emit("image-failed")
             return
 
-        stream.close()
-
-        # size request is whatever sizes we inputted, but those sizes are 'max' in either direction - the
-        # final image may be different because of aspect ratios. We re-assigned self.width/height when we
-        # made the pixbuf, so update our own size request to match.
-        self.set_size_request(self.width, self.height)
+        surface = Gdk.cairo_surface_create_from_pixbuf(pixbuf, scale, None)
+        if self.cached:
+            cache_key = key(source, height, scale)
+            icon_surface_cache[cache_key] = surface
+            icon_surface_cache.move_to_end(cache_key)
+            if len(icon_surface_cache) > MAX_CACHED_ICONS:
+                icon_surface_cache.popitem(last=False)
+        self.set_from_surface(surface)
+        self.set_size_request(pixbuf.get_width() // scale, pixbuf.get_height() // scale)
         self.emit("image-loaded")
 
 class ScreenshotDownloader():
     def __init__(self, application, pkginfo, scale):
         self.application = application
         self.pkginfo = pkginfo
-        self.settings = Gio.Settings(schema_id="com.linuxmint.install")
         self.scale_factor = scale
+
+    def start(self):
         threadpool.submit(self._download_screenshots_thread)
+
+    def is_current(self):
+        return (self.application.screenshot_downloader is self and
+                self.application.current_pkginfo == self.pkginfo)
 
     def prefix_media_base_url(self, url):
         if (not url.startswith("http")) and self.pkginfo.remote == "flathub":
@@ -224,109 +165,98 @@ class ScreenshotDownloader():
         return url
 
     def _download_screenshots_thread(self):
-        num_screenshots = 0
-        self.application.screenshots = []
-        # Add main screenshot
-
-        if self.pkginfo.pkg_hash.startswith("f"):
-            try:
-                # Add additional screenshots from appstream info.
-                if len(self.application.installer.get_screenshots(self.pkginfo)) > 0:
-                    for screenshot in self.pkginfo.screenshots:
-                        image = screenshot.get_image(624, 351, self.scale_factor)
-                        source = screenshot.get_source_image()
-
-                        url = self.prefix_media_base_url(image.url)
-
-                        if requests.head(url, timeout=5).status_code >= 400 and source is not None:
-                            url = self.prefix_media_base_url(source.url)
-                            if requests.head(url, timeout=5).status_code >= 400:
-                                continue
-
-                        num_screenshots += 1
-
-                        local_name = os.path.join(SCREENSHOT_DIR, "%s_%s.png" % (self.pkginfo.name, num_screenshots))
-                        if source is not None:
-                            source_url = self.prefix_media_base_url(source.url)
-                            self.save_to_file(url, source_url, local_name)
-                            self.add_screenshot(self.pkginfo, local_name, num_screenshots)
-            except Exception as e:
-                print(e)
-
-            if num_screenshots == 0:
-                self.add_screenshot(self.pkginfo, None, 0)
-
+        if not self.is_current():
             return
-        found_b1ack_screenshot = False
-        try:
-            link = "https://mi.b1ack.net/img/%s.png" % self.pkginfo.name
-            if requests.head(link, timeout=5).status_code < 400:
-                num_screenshots += 1
-                found_b1ack_screenshot = True
-
-                local_name = os.path.join(SCREENSHOT_DIR, "%s_%s.png" % (self.pkginfo.name, num_screenshots))
-                self.save_to_file(link, None, local_name)
-
-                self.add_screenshot(self.pkginfo, local_name, num_screenshots)
-        except Exception as e:
-            print(e)
-
-        if not found_b1ack_screenshot:
-            try:
-                link = "https://community.linuxmint.com/img/screenshots/%s.png" % self.pkginfo.name
-                if requests.head(link, timeout=5).status_code < 400:
-                    num_screenshots += 1
-
-                    local_name = os.path.join(SCREENSHOT_DIR, "%s_%s.png" % (self.pkginfo.name, num_screenshots))
-                    self.save_to_file(link, None, local_name)
-
-                    self.add_screenshot(self.pkginfo, local_name, num_screenshots)
-            except Exception as e:
-                print(e)
+        name = self.pkginfo.name
+        count = 0
+        for index in range(1, MAX_SCREENSHOTS + 1):
+            path = os.path.join(SCREENSHOT_DIR, f"{name}_{index}.png")
+            if os.path.isfile(path):
+                try:
+                    GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 32, 32, True)
+                except GLib.Error:
+                    continue
+                count += 1
+                self.add_screenshot(path, count)
+        if count:
+            return
 
         try:
-            r = requests.get(DEBIAN_SCREENSHOTS_API_URL % self.pkginfo.name, timeout=5)
-            if r.status_code < 400:
-                for image in r.json().get("screenshots", []):
-                    if num_screenshots >= MAX_SCREENSHOTS:
-                        break
+            for url, source in self.screenshot_urls():
+                if not self.is_current() or count >= MAX_SCREENSHOTS:
+                    break
+                path = os.path.join(SCREENSHOT_DIR, f"{name}_{count + 1}.png")
+                try:
+                    self.save_to_file(url, source, path)
+                except (OSError, GLib.Error, requests.RequestException) as error:
+                    logging.debug("Could not load screenshot %s: %s", url, error)
+                else:
+                    count += 1
+                    self.add_screenshot(path, count)
+        except (AttributeError, GLib.Error, ValueError, requests.RequestException) as error:
+            logging.debug("Could not find screenshots for %s: %s", name, error)
 
-                    url = image.get("screenshot_image_url")
-                    if url is None:
-                        continue
+        if count == 0:
+            self.add_screenshot(None, 0)
 
-                    num_screenshots += 1
+    def screenshot_urls(self):
+        if self.pkginfo.pkg_hash.startswith("f"):
+            for screenshot in self.application.installer.get_screenshots(self.pkginfo) or ():
+                image = screenshot.get_image(624, 351, self.scale_factor)
+                source = screenshot.get_source_image()
+                if image or source:
+                    source_url = self.prefix_media_base_url(source.url) if source else None
+                    yield self.prefix_media_base_url(image.url) if image else source_url, source_url
+            return
 
-                    local_name = os.path.join(SCREENSHOT_DIR, "%s_%s.png" % (self.pkginfo.name, num_screenshots))
-                    self.save_to_file(url, None, local_name)
-
-                    self.add_screenshot(self.pkginfo, local_name, num_screenshots)
-        except Exception as e:
-            print("Could not fetch Debian screenshots for %s: %s" % (self.pkginfo.name, e))
-
-        if num_screenshots == 0:
-            self.add_screenshot(self.pkginfo, None, 0)
+        name = self.pkginfo.name
+        for host in ("https://mi.b1ack.net/img", "https://community.linuxmint.com/img/screenshots"):
+            yield f"{host}/{name}.png", None
+            if os.path.isfile(os.path.join(SCREENSHOT_DIR, f"{name}_1.png")):
+                break
+        if self.is_current():
+            response = requests.get(DEBIAN_SCREENSHOTS_API_URL % name, timeout=5)
+            response.raise_for_status()
+            for image in response.json().get("screenshots", []):
+                if image.get("screenshot_image_url"):
+                    yield image["screenshot_image_url"], None
 
     def save_to_file(self, url, source_url, path):
-        r = requests.get(url, stream=True, timeout=10)
-
-        with open(path, 'wb') as fd:
-            for chunk in r.iter_content(chunk_size=128):
-                fd.write(chunk)
-
-        if source_url is None:
-            source_url = path
+        try:
+            self.download_file(url, path)
+        except (GLib.Error, requests.RequestException):
+            if not source_url or source_url == url or not self.is_current():
+                raise
+            self.download_file(source_url, path)
 
         file = Gio.File.new_for_path(path)
         info = Gio.FileInfo.new()
-        info.set_attribute_string("metadata::mintinstall-screenshot-source-url", source_url)
+        info.set_attribute_string("metadata::mintinstall-screenshot-source-url", source_url or path)
         try:
             file.set_attributes_from_info(info, Gio.FileQueryInfoFlags.NONE, None)
-        except GLib.Error as e:
-            logging.warning("Unable to store screenshot source url to metadata '%s': %s" % (source_url, e.message))
+        except GLib.Error as error:
+            logging.debug("Could not save screenshot source for %s: %s", path, error.message)
 
-    def add_screenshot(self, pkginfo, name, num):
-        GLib.idle_add(self.add_ss_idle, pkginfo, name, num)
+    def download_file(self, url, path):
+        os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=SCREENSHOT_DIR, delete=False) as target:
+            try:
+                with requests.get(url, stream=True, timeout=5) as response:
+                    response.raise_for_status()
+                    for chunk in response.iter_content(chunk_size=16384):
+                        if not self.is_current():
+                            raise OSError("Screenshot request was superseded")
+                        target.write(chunk)
+                target.flush()
+                GdkPixbuf.Pixbuf.new_from_file_at_scale(target.name, 32, 32, True)
+                os.replace(target.name, path)
+            finally:
+                if os.path.exists(target.name):
+                    os.unlink(target.name)
 
-    def add_ss_idle(self, pkginfo, name, num):
-        self.application.add_screenshot(pkginfo, name, num)
+    def add_screenshot(self, path, num):
+        def show():
+            if self.is_current():
+                self.application.add_screenshot(self.pkginfo, path, num)
+
+        GLib.idle_add(show)

@@ -1015,3 +1015,11 @@ msgstr ""
 #: resources/package-tile.glade.h:8
 msgid "4.5"
 msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall.py
+msgid "Waiting"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall.py
+msgid "Updating"
+msgstr ""

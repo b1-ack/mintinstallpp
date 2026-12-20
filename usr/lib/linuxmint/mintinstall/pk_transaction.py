@@ -29,7 +29,7 @@ def inspect_plan(result):
             if p.get_info() in KINDS]
 
 
-def transaction(action, targets, execute_progress=None):
+def transaction(action, targets, execute_progress=None, cancellable=None):
     """Preview only unless the authorized worker supplies a progress callback."""
     if (not isinstance(targets, list) or not targets or
             not all(isinstance(t, str) and t and "\x00" not in t for t in targets)):
@@ -63,12 +63,12 @@ def transaction(action, targets, execute_progress=None):
 
     def submit(flags, progress):
         if action == "deb-install":
-            return client.install_files(flags, targets, None, progress, None)
+            return client.install_files(flags, targets, cancellable, progress, None)
         if action in ("remove", "deb-remove"):
-            return client.remove_packages(flags, targets, True, action == "remove", None, progress, None)
+            return client.remove_packages(flags, targets, True, True, cancellable, progress, None)
         if action == "install":
-            return client.install_packages(flags, targets, None, progress, None)
-        return client.update_packages(flags, targets, None, progress, None)
+            return client.install_packages(flags, targets, cancellable, progress, None)
+        return client.update_packages(flags, targets, cancellable, progress, None)
 
     # A file selected by the user need not be signed by a repository.
     flags = 0 if action == "deb-install" else 1 << pk.TransactionFlagEnum.ONLY_TRUSTED
