@@ -124,7 +124,7 @@ class ScreenshotWindow(Gtk.Window):
         self.stack.set_visible_child_name(image_location)
 
         image = self.stack.get_visible_child()
-        self.resize(image.width, image.height)
+        self.resize(*image.get_size_request())
 
         if self.visual is None:
             self.show_all()

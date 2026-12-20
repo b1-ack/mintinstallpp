@@ -5,6 +5,12 @@ mintinstallpp (8.4.6-b1ack+2026.12.20) zena; urgency=medium
     results immediately when the search scope changes.
   * Show a catalog search button when browsing outside a section.
   * Hide the Back button on the home page.
+  * Keep page and banner animations smooth when GTK recalculates widget
+    sizes. Set the action button label before showing the button.
+  * Keep the screenshot spinner visible until an image is ready, skip
+    broken images and fix opening screenshots at full size.
+  * Remove extra space below recommended apps and keep the package
+    source selector and help button aligned during package operations.
 
  -- B1ackOS <support@b1ack.net>  Sun, 20 Dec 2026 04:11:20 +0400
 

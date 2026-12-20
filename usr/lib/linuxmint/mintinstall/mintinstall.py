@@ -127,6 +127,17 @@ def load_builder(filename):
         return Gtk.Builder.new_from_file(local_path)
     return Gtk.Builder.new_from_resource("/com/linuxmint/mintinstall/" + filename)
 
+def allocate_outgoing_page(stack, cr):
+    # GTK 3 snapshots the outgoing page on the first draw of a transition.
+    # A resize queued since the layout pass makes gtk_widget_draw reject it.
+    # Reuse its last allocation, including margins, before GTK snapshots it.
+    if stack.get_transition_running():
+        current = stack.get_visible_child()
+        for child in stack.get_children():
+            if child != current and child.get_child_visible():
+                child.size_allocate_with_baseline(*child.get_allocated_size())
+    return False
+
 KB = 1000
 MB = KB * 1000
 
@@ -732,6 +743,7 @@ class Application(Gtk.Application):
         self.action_button_signal_id = 0
         self.details_idle_id = 0
         self.screenshot_downloader = None
+        self.pending_screenshots = {}
         self.launch_button_signal_id = 0
 
         self.banner_app_name = None
@@ -941,7 +953,6 @@ class Application(Gtk.Application):
         self.deb_progress = Gtk.ProgressBar()
         progress_style = Gtk.CssProvider()
         progress_style.load_from_data(b"""
-            progressbar.deb-action-progress { -GtkProgressBar-min-horizontal-bar-width: 1; }
             progressbar.deb-action-progress trough { min-width: 1px; }
         """)
         self.deb_progress.get_style_context().add_class("deb-action-progress")
@@ -1271,6 +1282,7 @@ class Application(Gtk.Application):
         box.pack_start(header, False, False, 0)
 
         stack = Gtk.Stack()
+        stack.connect("draw", allocate_outgoing_page)
         stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
 
         self.deb_files_spinner = Gtk.Spinner()
@@ -1805,6 +1817,7 @@ class Application(Gtk.Application):
         self.update_activity_widgets()
 
         self.page_stack = self.builder.get_object("page_stack")
+        self.page_stack.connect("draw", allocate_outgoing_page)
 
         # The sources page is created only when it is opened, see
         # open_software_sources().  Building it here reads the APT
@@ -1826,6 +1839,7 @@ class Application(Gtk.Application):
         self.package_details_listbox = self.builder.get_object("package_details_listbox")
 
         self.app_list_stack = self.builder.get_object("app_list_stack")
+        self.app_list_stack.connect("draw", allocate_outgoing_page)
 
         self.flatpak_details_vgroup = XApp.VisibilityGroup.new(True, True,
             (
@@ -1878,7 +1892,7 @@ class Application(Gtk.Application):
             self.star_bars.append(bar)
 
         self.screenshot_stack = self.builder.get_object("screenshot_stack")
-        self.screenshot_stack.connect("notify::visible-child", self.on_screenshot_shown)
+        self.screenshot_stack.connect("draw", allocate_outgoing_page)
 
         self.select_cursor = Gdk.Cursor.new_from_name(Gdk.Display.get_default(), "pointer")
         self.screenshot_window = None
@@ -2339,6 +2353,7 @@ class Application(Gtk.Application):
         box.pack_start(overlay, True, True, 0)
 
         self.banner_stack = Gtk.Stack()
+        self.banner_stack.connect("draw", allocate_outgoing_page)
         self.banner_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.banner_stack.set_transition_duration(BANNER_TIMER)
         overlay.add(self.banner_stack)
@@ -2545,7 +2560,8 @@ class Application(Gtk.Application):
 
     def start_slideshow_timer(self):
         self.stop_slideshow_timer()
-        self.banner_slideshow_timeout_id = GLib.timeout_add_seconds(5, self.on_slideshow_timeout)
+        if self.banner_stack and len(self.banner_stack.get_children()) > 1:
+            self.banner_slideshow_timeout_id = GLib.timeout_add_seconds(5, self.on_slideshow_timeout)
 
     def stop_slideshow_timer(self):
         if self.banner_slideshow_timeout_id > 0:
@@ -2662,6 +2678,10 @@ class Application(Gtk.Application):
                 review_info = None
             tile = PackageTile(pkginfo, self.installer, show_package_type=True, review_info=review_info,
                            upgradable=self._is_pkginfo_upgradable(pkginfo))
+            # Wrapped labels make the landing page reserve extra lines
+            # even when the three-column flowbox ellipsizes them.
+            tile.package_label.set_line_wrap(False)
+            tile.package_summary.set_line_wrap(False)
             size_group.add_widget(tile)
             self.flowbox_featured.insert(tile, -1)
             self.picks_tiles.append(tile)
@@ -2932,29 +2952,52 @@ class Application(Gtk.Application):
         if pkginfo != self.current_pkginfo:
             return
 
-        try:
-            self.screenshot_stack.get_child_by_name("spinner").destroy()
-        except AttributeError:
-            pass
-
-        if ss_path is None:
-            if self.screenshot_stack.get_children():
-                return
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
-            image = Gtk.Image(icon_name="xsi-face-uncertain-symbolic", icon_size=Gtk.IconSize.DIALOG)
-            label = Gtk.Label(label=_("No screenshots available"))
-            box.pack_start(image, False, False, 0)
-            box.pack_start(label, False, False, 0)
-            box.show_all()
-            self.screenshot_stack.add_named(box, "no-screenshots")
-            self.screenshot_stack.get_window().set_cursor(None)
+        if ss_path is not None:
+            image = imaging.get_image_for_screenshot(str(ss_path), imaging.SCREENSHOT_WIDTH, imaging.SCREENSHOT_HEIGHT)
+            self.pending_screenshots[image] = None
+            image.connect("image-loaded", self.on_screenshot_ready, pkginfo, True)
+            image.connect("image-failed", self.on_screenshot_ready, pkginfo, False)
             return
 
+        spinner = self.screenshot_stack.get_child_by_name("spinner")
+        if spinner:
+            spinner.destroy()
+        if self.screenshot_stack.get_children():
+            return
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+        image = Gtk.Image(icon_name="xsi-face-uncertain-symbolic", icon_size=Gtk.IconSize.DIALOG)
+        label = Gtk.Label(label=_("No screenshots available"))
+        box.pack_start(image, False, False, 0)
+        box.pack_start(label, False, False, 0)
+        box.show_all()
+        self.screenshot_stack.add_named(box, "no-screenshots")
+        self.screenshot_stack.get_window().set_cursor(None)
+
+    def on_screenshot_ready(self, image, pkginfo, success):
+        if pkginfo != self.current_pkginfo or image not in self.pending_screenshots:
+            return
+        # Keep the spinner until a decoded image can replace it. Preserve
+        # gallery order when two decoder threads finish out of order.
+        self.pending_screenshots[image] = success
+        while self.pending_screenshots:
+            screenshot, loaded = next(iter(self.pending_screenshots.items()))
+            if loaded is None:
+                break
+            del self.pending_screenshots[screenshot]
+            if not loaded:
+                screenshot.destroy()
+                continue
+            self.show_screenshot(screenshot)
+        if not self.pending_screenshots and not self.screenshot_stack.last:
+            self.add_screenshot(pkginfo, None, 0)
+
+    def show_screenshot(self, screenshot):
+        spinner = self.screenshot_stack.get_child_by_name("spinner")
+        if spinner:
+            spinner.destroy()
         placeholder = self.screenshot_stack.get_child_by_name("no-screenshots")
         if placeholder:
             placeholder.destroy()
-        screenshot = imaging.get_image_for_screenshot(str(ss_path), imaging.SCREENSHOT_WIDTH, imaging.SCREENSHOT_HEIGHT)
-        screenshot.connect("image-failed", self.on_screenshot_failed, pkginfo)
         n = len(self.screenshot_stack.get_children()) + 1
         self.screenshot_stack.add_named(screenshot, str(n))
         self.screenshot_stack.last = n
@@ -2962,21 +3005,6 @@ class Application(Gtk.Application):
         self.ss_swipe_handler.set_propagation_phase(Gtk.PropagationPhase.BUBBLE)
         self.screenshot_controls_vgroup.set_visible(n > 1)
         self.screenshot_stack.get_window().set_cursor(self.select_cursor)
-
-    def on_screenshot_failed(self, screenshot, pkginfo):
-        if self.current_pkginfo != pkginfo:
-            return
-        screenshot.destroy()
-        children = self.screenshot_stack.get_children()
-        self.screenshot_stack.last = len(children)
-        for index, child in enumerate(children, 1):
-            self.screenshot_stack.child_set_property(child, "name", str(index))
-        self.screenshot_controls_vgroup.set_visible(len(children) > 1)
-        if not children:
-            self.add_screenshot(pkginfo, None, 0)
-
-    def on_screenshot_shown(self, stack, pspec):
-        screenshot = stack.get_visible_child()
 
     def navigate_screenshot(self, button, direction):
         new = current = int(self.screenshot_stack.get_visible_child_name())
@@ -3023,7 +3051,7 @@ class Application(Gtk.Application):
         return Gdk.EVENT_PROPAGATE
 
     def get_screenshot_source_from_metadata(self, screenshot):
-        file = Gio.File.new_for_path(screenshot.path)
+        file = Gio.File.new_for_path(screenshot.icon_string)
 
         try:
             info = file.query_info("metadata::mintinstall-screenshot-source-url", Gio.FileQueryInfoFlags.NONE, None)
@@ -3031,7 +3059,7 @@ class Application(Gtk.Application):
             if url is not None:
                 return url
         except GLib.Error as e:
-            print("Could not retrieve source metadata for screenshot (%s): %s" % (screenshot.path, e.message))
+            print("Could not retrieve source metadata for screenshot (%s): %s" % (screenshot.icon_string, e.message))
 
         return None
 
@@ -3040,10 +3068,10 @@ class Application(Gtk.Application):
         if source_url is not None:
             image_location = source_url
         else:
-            image_location = screenshot.path
+            image_location = screenshot.icon_string
 
         if self.screenshot_window is not None:
-            if self.screenshot_window.has_image(source_url):
+            if self.screenshot_window.has_image(image_location):
                 self.screenshot_window.show_all()
                 self.screenshot_window.present()
                 return
@@ -3051,31 +3079,31 @@ class Application(Gtk.Application):
             multiple_images = len(self.installer.get_screenshots(self.current_pkginfo)) > 1 or \
                                   self.screenshot_stack.last > 1
             self.screenshot_window = ScreenshotWindow(self.main_window, multiple_images)
+            self.screenshot_window.stack.connect("draw", allocate_outgoing_page)
             self.screenshot_window.connect("next-image", self.next_enlarged_screenshot_requested)
             self.screenshot_window.connect("destroy", self.enlarged_screenshot_window_destroyed)
 
         monitor = Gdk.Display.get_default().get_monitor_at_window(self.main_window.get_window())
 
         work_area = monitor.get_workarea()
-        enlarged = imaging.get_image_for_screenshot(image_location, work_area.width * .8, work_area.height * .8)
-        enlarged.connect("image-loaded", self.enlarged_image_ready)
-        enlarged.connect("image-failed", self.enlarged_image_failed)
+        enlarged = imaging.get_image_for_screenshot(image_location, int(work_area.width * .8), int(work_area.height * .8))
+        enlarged.connect("image-loaded", self.enlarged_image_ready, self.screenshot_window)
+        enlarged.connect("image-failed", self.enlarged_image_failed, self.screenshot_window)
         return Gdk.EVENT_STOP
 
-    def enlarged_image_ready(self, image):
-        self.screenshot_window.add_image(image, image.path)
+    def enlarged_image_ready(self, image, window):
+        if window is not self.screenshot_window:
+            image.destroy()
+            return
+        window.add_image(image, image.icon_string)
 
-    def enlarged_image_failed(self, image):
-        # AsyncImage will be trying to load a fallback image next, make sure we don't get signaled for it.
-        image.disconnect_by_func(self.enlarged_image_ready)
+    def enlarged_image_failed(self, image, window):
         image.destroy()
-
-        self.screenshot_window.set_busy(False)
-
-        # If a screenshot failed and it's the first one, there's an empty, invisible screenshot window
-        # in front of the main window, so destroy it.
-        if not self.screenshot_window.any_images():
-            self.screenshot_window.destroy()
+        if window is not self.screenshot_window:
+            return
+        window.set_busy(False)
+        if not window.any_images():
+            window.destroy()
 
     def enlarged_screenshot_window_destroyed(self, window):
         self.screenshot_window = None
@@ -3092,7 +3120,7 @@ class Application(Gtk.Application):
         if source_url is not None:
             image_location = source_url
         else:
-            image_location = screenshot.path
+            image_location = screenshot.icon_string
 
         if self.screenshot_window.has_image(image_location):
             self.screenshot_window.show_image(image_location)
@@ -4361,6 +4389,9 @@ class Application(Gtk.Application):
         # Screenshots
         self.destroy_screenshot_window()
         self.screenshot_downloader = None
+        for image in self.pending_screenshots:
+            image.destroy()
+        self.pending_screenshots.clear()
         for child in self.screenshot_stack.get_children():
             child.destroy()
 
@@ -4546,10 +4577,8 @@ class Application(Gtk.Application):
         self.current_task = task
         self.task_cancellable = None
 
-        if self.installer.task_running(task):
-            self.builder.get_object("action_stack").set_visible_child_name("progress")
-        else:
-            self.builder.get_object("action_stack").set_visible_child_name("action")
+        running = self.installer.task_running(task)
+        if not running:
             task.parent_window = self.main_window
 
         # Load package info
@@ -4616,6 +4645,7 @@ class Application(Gtk.Application):
 
         self.action_button.set_label(action_button_label)
         self.action_button.show()
+        self.builder.get_object("action_stack").set_visible_child_name("progress" if running else "action")
         self.action_button.set_tooltip_text(action_button_description)
 
         # While a package can be updated, the Update action takes the place of
@@ -4899,7 +4929,6 @@ class Application(Gtk.Application):
     def finish_package_action(self, pkginfo):
         if self.current_pkginfo is not None and self.current_pkginfo.pkg_hash == pkginfo.pkg_hash:
             self.stop_progress_pulse()
-
             self.builder.get_object("action_stack").set_visible_child_name("action")
             self.builder.get_object("application_progress").set_fraction(0 / 100.0)
             XApp.set_window_progress(self.main_window, 0)

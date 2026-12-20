@@ -322,6 +322,68 @@ class QueueWindowTests(unittest.TestCase):
         task.client_finished_cb(task)
         app.current_pkginfo = None
 
+    def test_source_controls_stay_aligned_during_operations(self):
+        app = self.app
+        get = app.builder.get_object
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        header = get("box_application_header")
+        stack = get("action_stack")
+        positions = []
+        for state in ("action", "spinner", "progress", "action"):
+            stack.set_visible_child_name(state)
+            allocation = self.m.Gdk.Rectangle()
+            allocation.width = 800
+            allocation.height = header.get_preferred_height_for_width(800)[1]
+            header.size_allocate(allocation)
+            positions.append(tuple(get(name).get_allocation().y for name in
+                                   ("package_help_button", "package_type_combo_container")))
+        self.assertEqual(len(set(positions)), 1)
+        self.assertEqual(*positions[0])
+
+    def test_outgoing_page_is_painted_after_late_resize(self):
+        Gtk = self.m.Gtk
+        window = Gtk.Window()
+        self.addCleanup(window.destroy)
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT)
+        stack.connect("draw", self.m.allocate_outgoing_page)
+        window.add(stack)
+        old = Gtk.Label(label="First")
+        stack.add_named(old, "first")
+        stack.add_named(Gtk.Label(label="Second"), "second")
+        window.show_all()
+        self.wait_for(lambda: old.get_allocated_width() > 1)
+        painted = []
+        old.connect("draw", lambda *_: painted.append(True))
+        window.connect("draw", lambda *_: old.queue_resize())
+        stack.set_visible_child_name("second")
+        if not stack.get_transition_running():
+            self.skipTest("GTK animations disabled")
+        self.wait_for(lambda: not stack.get_transition_running())
+        self.assertTrue(painted)
+
+    def test_screenshots_wait_for_decode_and_skip_failed_image(self):
+        app = self.app
+        app.page_stack.set_visible_child_name(app.PAGE_DETAILS)
+        info = app.current_pkginfo = self.info[0]
+        stack = app.screenshot_stack
+        stack.last = 0
+        stack.add_named(self.m.Gtk.Spinner(visible=True), "spinner")
+        images = [self.m.imaging.AsyncImage() for _ in range(3)]
+        with patch.object(self.m.imaging, "get_image_for_screenshot", side_effect=images):
+            for index in range(3):
+                app.add_screenshot(info, str(index), index)
+        images[2].emit("image-loaded")
+        images[1].emit("image-failed")
+        self.assertEqual(stack.get_visible_child_name(), "spinner")
+        images[0].emit("image-loaded")
+        self.assertEqual(stack.get_children(), [images[0], images[2]])
+        self.assertEqual(stack.last, 2)
+        app.navigate_screenshot(None, self.m.Gtk.DirectionType.TAB_FORWARD)
+        self.assertIs(stack.get_visible_child(), images[2])
+        for child in stack.get_children():
+            child.destroy()
+        app.current_pkginfo = None
+
     def test_image_ignores_result_from_previous_card(self):
         imaging = self.m.imaging
         with tempfile.TemporaryDirectory() as directory:
