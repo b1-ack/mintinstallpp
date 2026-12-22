@@ -3702,7 +3702,9 @@ class Application(Gtk.Application):
         missing = set(self.installer.cache.missing) - self.checked_remotes
         if missing and networking_available():
             self.checked_remotes.update(missing)
-            self.installer.refresh_remotes(missing, self.refresh_cache)
+            # Warm the disk cache for the next catalog load. Reinitializing
+            # here would interrupt navigation and discard any active preview.
+            self.installer.refresh_remotes(missing)
 
         return False
 

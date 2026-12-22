@@ -1,3 +1,13 @@
+mintinstallpp (8.4.6-b1ack+2026.12.22) zena; urgency=medium
+
+  [ B1ackOS ]
+  * Use system AppStream metadata to match component and desktop IDs
+    to APT packages and Flatpak apps. Depend on gir1.2-appstream-1.0.
+  * Fetch missing Flatpak metadata in the background without showing
+    the loading screen again or returning to the home page.
+
+ -- B1ackOS <support@b1ack.net>  Tue, 22 Dec 2026 20:44:29 +0400
+
 mintinstallpp (8.4.6-b1ack+2026.12.20) zena; urgency=medium
 
   [ B1ackOS ]

@@ -100,7 +100,7 @@ class CatalogInstaller(installer.Installer):
             _flatpak.pools = self.cache.pools
             self.generate_uncached_pkginfos()
 
-    def refresh_remotes(self, names, callback):
+    def refresh_remotes(self, names, callback=None):
         def worker():
             try:
                 system = _flatpak.get_fp_sys()
@@ -111,7 +111,8 @@ class CatalogInstaller(installer.Installer):
                     except GLib.Error as error:
                         print("MintInstall: Cannot update", name, error)
             finally:
-                GLib.idle_add(callback)
+                if callback is not None:
+                    GLib.idle_add(callback)
 
         threading.Thread(target=worker, daemon=True).start()
 

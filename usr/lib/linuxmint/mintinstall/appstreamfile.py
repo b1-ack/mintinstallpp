@@ -15,6 +15,7 @@ import urllib.parse
 
 from xml.etree import ElementTree as ET
 
+from gi.repository import GLib
 from mintcommon.installer import installer as mint_installer
 
 XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
@@ -400,6 +401,48 @@ def _package_names_for_desktop(desktop_path):
     return names
 
 
+def _system_packages(component_id):
+    """Resolve both AppStream IDs and the desktop IDs declared by launchable."""
+    import gi
+    gi.require_version("AppStream", "1.0")
+    from gi.repository import AppStream
+
+    pool = AppStream.Pool.new()
+    if not pool.load(None):
+        return
+
+    base = os.path.basename(component_id)
+    stem = re.sub(r'\.desktop$', '', base)
+    desktop = stem + ".desktop"
+    groups = [pool.get_components_by_id(name) for name in dict.fromkeys((base, stem, desktop))]
+    groups.append(pool.get_components_by_launchable(AppStream.LaunchableKind.DESKTOP_ID, desktop))
+    for matches in groups:
+        for index in range(matches.get_size()):
+            component = matches.index_safe(index)
+            for name in component.get_pkgnames() or ():
+                yield name, mint_installer.PKG_TYPE_APT
+            bundle = component.get_bundle(AppStream.BundleKind.FLATPAK)
+            if bundle and bundle.get_id():
+                yield bundle.get_id(), mint_installer.PKG_TYPE_FLATPAK
+            if component.get_id():
+                yield component.get_id(), mint_installer.PKG_TYPE_FLATPAK
+
+
+def _lookup_component(installer, component_id):
+    try:
+        seen = set()
+        for candidate in _system_packages(component_id):
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            info = installer.find_pkginfo(*candidate)
+            if info is not None:
+                return info
+    except (ImportError, ValueError, OSError, GLib.Error) as error:
+        print("MintInstall: AppStream lookup unavailable:", error)
+    return None
+
+
 def find_pkginfo_by_id(installer, component_id):
     """Look up the catalog package behind an AppStream id (appstream:// links).
 
@@ -412,6 +455,10 @@ def find_pkginfo_by_id(installer, component_id):
         return None
 
     try:
+        pkginfo = _lookup_component(installer, clean_id)
+        if pkginfo is not None:
+            return pkginfo
+
         # 1. Try each candidate as a Flatpak package name (exact match).
         for name in candidates:
             name_no_ext = re.sub(r'\.desktop$', '', name)
@@ -472,4 +519,6 @@ def find_pkginfo(installer, metadata):
     except Exception as e:
         print("MintInstall: Could not look up the AppStream component in the catalog: %s" % e)
 
+    if metadata.get("id"):
+        return _lookup_component(installer, metadata["id"])
     return None
