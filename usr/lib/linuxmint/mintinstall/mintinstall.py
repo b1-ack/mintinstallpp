@@ -2247,6 +2247,13 @@ class Application(Gtk.Application):
 
         self.operations.add(packages, start, "update", prepare)
 
+    @staticmethod
+    def compare_activity_tiles(left, right):
+        # Preserve enqueue order within both groups, including batch updates.
+        if left.active != right.active:
+            return -1 if left.active else 1
+        return left.queue_index - right.queue_index
+
     def mark_activity_tile(self, tile):
         job = self.operations.find(tile.pkginfo.pkg_hash)
         active = job and job.current is not None and tile.pkginfo.pkg_hash == job.current.pkg_hash
@@ -2259,7 +2266,8 @@ class Application(Gtk.Application):
         row = tile.builder.get_object("review_box")
         row.set_hexpand(bool(active))
         row.set_halign(Gtk.Align.FILL if active else Gtk.Align.END)
-        bar.set_visible(bool(active))
+        tile.active = bool(active)
+        bar.set_visible(tile.active)
         if active:
             if job.percentage < 0:
                 bar.pulse()
@@ -3374,7 +3382,12 @@ class Application(Gtk.Application):
         threading.Thread(target=worker, daemon=True).start()
 
     def run_apt_job(self, job, targets, done, finished, autoremove=False):
+        repairing = False
+
         def progress(package_id, percentage, phase="", can_cancel=False):
+            nonlocal repairing
+            if phase == "repair":
+                repairing = True
             cancel = job.session.cancel_download if can_cancel and phase == "download" else None
             GLib.idle_add(self.set_operation_progress, job, percentage, phase, cancel,
                           package_id.split(";")[0] if package_id else None)
@@ -3390,6 +3403,12 @@ class Application(Gtk.Application):
                     self._run_autoremove(job.session)
                 installer._apt.sync_cache_installed_states()
             except Exception as error:
+                if repairing:
+                    # Recovery may have configured packages despite the original error.
+                    try:
+                        installer._apt.sync_cache_installed_states()
+                    except Exception:
+                        traceback.print_exc()
                 GLib.idle_add(finish, error)
             else:
                 GLib.idle_add(finish)
@@ -4215,6 +4234,8 @@ class Application(Gtk.Application):
                 apps = self.sort_packages(apps, attrgetter("unverified", "score_desc", "name"))
             apps = apps[0:201]
 
+        self.flowbox_applications.set_sort_func(
+            self.compare_activity_tiles if self.current_category == self.active_tasks_category else None)
         self.one_package_idle_timer = GLib.idle_add(self.idle_show_one_package, iter(apps),
                                                     priority=GLib.PRIORITY_LOW)
 
@@ -4235,7 +4256,8 @@ class Application(Gtk.Application):
 
         tile = PackageTile(pkginfo, self.installer, show_package_type=True, review_info=review_info,
                            upgradable=self._is_pkginfo_upgradable(pkginfo))
-        if self.current_category == self.active_tasks_category and self.operations.jobs:
+        if self.current_category == self.active_tasks_category:
+            tile.queue_index = len(self.category_tiles)
             self.mark_activity_tile(tile)
         self.flowbox_applications.insert(tile, -1)
         self.category_tiles.append(tile)
@@ -4819,12 +4841,15 @@ class Application(Gtk.Application):
     def set_operation_progress(self, job, percentage, phase, cancel, package=None):
         if job not in self.operations.jobs:
             return
+        previous = job.current
         if package:
             job.current = next((info for info in job.packages if package in (info.name, info.refid)),
                                job.current)
         if not job.flatpak:
             # PackageKit's APT backend reports 0–100 for each phase.
-            if phase == "download":
+            if phase == "repair":
+                job.percentage = -1
+            elif phase == "download":
                 job.had_download = True
                 if percentage >= 0:
                     percentage //= 2
@@ -4845,6 +4870,8 @@ class Application(Gtk.Application):
         if self.current_category == self.active_tasks_category:
             for tile in self.category_tiles:
                 self.mark_activity_tile(tile)
+            if job.current is not previous:
+                self.flowbox_applications.invalidate_sort()
         if percentage >= 0:
             XApp.set_window_progress(self.main_window, job.percentage)
 
@@ -4874,6 +4901,8 @@ class Application(Gtk.Application):
     def operation_label(self, job):
         if job.cancel is not None:
             return ""
+        if job.phase == "repair":
+            return _("Repairing packages")
         if job.phase != "apply":
             return _("Waiting")
         if job.action in ("remove", "deb-remove"):

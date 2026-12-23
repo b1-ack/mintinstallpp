@@ -103,6 +103,45 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(worker.execute("install", ["a;1;amd64;repo"], commands))
         send.assert_called_once_with({"progress": ["a", 25, "download", True]})
 
+    @patch.object(worker, "send")
+    @patch.object(worker.pk, "Client")
+    def test_repair_after_failed_or_interrupted_install(self, client, send):
+        pk = client.return_value
+        pk.install_packages.return_value.get_error_code.return_value.get_details.return_value = "broken"
+        pk.update_packages.side_effect = RuntimeError("interrupted")
+        pk.install_files.side_effect = RuntimeError("interrupted")
+        pk.repair_system.return_value.get_error_code.return_value = None
+        pk.repair_system.return_value.get_exit_code.return_value = worker.pk.ExitEnum.SUCCESS
+        for action in ("install", "update", "deb-install"):
+            targets = ["/tmp/local.deb"] if action == "deb-install" else ["a;1;amd64;repo"]
+            with patch("pk_transaction.os.path.isfile", return_value=True):
+                with self.assertRaisesRegex(RuntimeError, "^broken$|^interrupted$"):
+                    worker.execute(action, targets)
+            pk.repair_system.assert_called_once()
+            send.assert_called_once_with({"progress": [None, -1, "repair", False]})
+            pk.repair_system.reset_mock()
+            send.reset_mock()
+
+    @patch.object(worker, "send")
+    @patch.object(worker.pk, "Client")
+    def test_repair_failure_preserves_install_error(self, client, send):
+        pk = client.return_value
+        pk.install_packages.side_effect = RuntimeError("install failed")
+        pk.repair_system.return_value.get_error_code.return_value.get_details.return_value = "repair failed"
+        with self.assertRaisesRegex(RuntimeError, "install failed\n.*repair failed"):
+            worker.execute("install", ["a;1;amd64;repo"])
+        pk.repair_system.assert_called_once()
+
+    @patch.object(worker.pk, "Client")
+    def test_failed_preview_and_removal_do_not_repair(self, client):
+        pk = client.return_value
+        pk.install_packages.side_effect = pk.remove_packages.side_effect = RuntimeError("failed")
+        with self.assertRaises(RuntimeError):
+            worker.transaction("install", ["a;1;amd64;repo"])
+        with self.assertRaises(RuntimeError):
+            worker.execute("remove", ["a;1;amd64;repo"])
+        pk.repair_system.assert_not_called()
+
     @patch.object(worker.pk, "Client")
     def test_worker_rejects_other_actions(self, client):
         for action, args in [("flatpak", ["a"]), ("deb-remove", ["-y"]),

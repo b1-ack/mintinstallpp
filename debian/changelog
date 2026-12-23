@@ -1,3 +1,18 @@
+mintinstallpp (8.4.6-b1ack+2026.12.23) zena; urgency=medium
+
+  [ B1ackOS ]
+  * Ask PackageKit to repair the system after a failed or interrupted
+    package installation or update, including local .deb installs.
+    Wait for the repair attempt to finish before starting the next
+    system package operation.
+  * Show packages with progress bars first in the activity list, even
+    when APT and Flatpak operations run at the same time. Keep queued
+    packages in their original order.
+  * Replace the separate KDE and default launchers with a single
+    mintinstall.desktop file for all desktop environments.
+
+ -- B1ackOS <support@b1ack.net>  Wed, 23 Dec 2026 13:09:37 +0400
+
 mintinstallpp (8.4.6-b1ack+2026.12.22) zena; urgency=medium
 
   [ B1ackOS ]

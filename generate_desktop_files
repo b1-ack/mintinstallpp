@@ -20,19 +20,7 @@ Terminal=false
 Type=Application
 Encoding=UTF-8
 Categories=Application;System;Settings;XFCE;X-XFCE-SettingsDialog;X-XFCE-SystemSettings;
-NotShowIn=KDE;
 StartupNotify=true
 """
 
-additionalfiles.generate(DOMAIN, PATH, "usr/share/applications/mintinstall.desktop", prefix, _("Software Manager"), _("Install new applications"), suffix, keywords=KEYWORDS)
-
-suffix = """Exec=mintinstall
-Icon=software-properties-mint
-Terminal=false
-Type=Application
-Encoding=UTF-8
-Categories=System;
-OnlyShowIn=KDE;
-"""
-
-additionalfiles.generate(DOMAIN, PATH, "usr/share/applications/mintinstall-kde.desktop", prefix, _("Software Manager"), _("Install new applications"), suffix, genericName=_("Install new applications"), keywords=KEYWORDS)
+additionalfiles.generate(DOMAIN, PATH, "usr/share/applications/mintinstall.desktop", prefix, _("Software Manager"), _("Add, remove or update software on this computer"), suffix, keywords=KEYWORDS)

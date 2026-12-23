@@ -217,6 +217,9 @@ class QueueWindowTests(unittest.TestCase):
         self.assertTrue(bar.is_visible())
         self.assertEqual(bar.get_fraction(), .89)
         self.assertEqual(app.progress_label.get_text(), gettext.gettext("Installing"))
+        app.set_operation_progress(job, -1, "repair", None)
+        self.assertEqual(app.progress_label.get_text(), gettext.gettext("Repairing packages"))
+        self.assertEqual(job.percentage, -1)
         job.finish()
         app.current_pkginfo = None
 
@@ -427,6 +430,38 @@ class QueueWindowTests(unittest.TestCase):
             self.worker.run.assert_not_called()
         app.current_deb_package = None
         app.current_deb_path = None
+
+    def test_progress_tiles_lead_both_queues_when_batch_package_changes(self):
+        app = self.app
+        first, second, queued = self.info
+        flatpak = SimpleNamespace(pkg_hash="fp:test", name="app", refid="app/test/x86_64/stable")
+        for packages in ([first, second], [queued], [flatpak]):
+            app.operations.add(packages, lambda job, done: None)
+
+        def make_tile(info, *args, **kwargs):
+            tile = self.m.Gtk.FlowBoxChild()
+            tile.pkginfo = info
+            tile.builder = self.m.load_builder("package-tile.glade")
+            tile.installed_mark = tile.builder.get_object("installed_mark")
+            return tile
+
+        def order():
+            return [tile.pkginfo for tile in app.flowbox_applications.get_children()]
+
+        category = SimpleNamespace(pkginfos=app.operations.packages())
+        with patch.object(app, "active_tasks_category", category), patch.object(app, "current_category", category), \
+                patch.object(self.m, "PackageTile", make_tile):
+            app.show_packages(category.pkginfos)
+            self.wait_for(lambda: not app.one_package_idle_timer)
+            self.assertEqual(order(), [first, flatpak, second, queued])
+            app.set_operation_progress(app.operations.head(), 50, "apply", None, second.name)
+            self.assertEqual(order(), [second, flatpak, first, queued])
+            self.assertEqual([tile.builder.get_object("activity_progress").get_visible()
+                              for tile in app.flowbox_applications.get_children()], [True, True, False, False])
+
+            app.current_category = None
+            app.show_packages([])
+            self.wait_for(lambda: not app.one_package_idle_timer)
 
     def test_tile_progress_stops_before_rating(self):
         app = self.app

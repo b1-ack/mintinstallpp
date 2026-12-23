@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Run a fixed set of system package actions from the parent process's pipe."""
+from contextlib import suppress
 import gettext
 import json
 import os
@@ -12,7 +13,10 @@ from gi.repository import Gio, GLib, PackageKitGlib as pk
 
 # Isolated mode excludes the installed helper directory.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
-from pk_transaction import transaction
+from pk_transaction import checked, transaction
+
+
+_ = gettext.gettext
 
 
 def send(message):
@@ -55,10 +59,27 @@ def execute(action, targets, commands=None):
 
     try:
         transaction(action, targets, execute_progress=progress, cancellable=cancellable)
-    except Exception:
-        if not cancellable.is_cancelled():
-            raise
-        return False
+    except ValueError:
+        # Invalid requests never reached PackageKit.
+        raise
+    except Exception as error:
+        if cancellable.is_cancelled():
+            # Explicit cancellation is only allowed during download.
+            return False
+        if action in ("install", "deb-install", "update"):
+            # Finish recovery before the session accepts the next request.
+            # The parent may have exited while PackageKit was working.
+            with suppress(BrokenPipeError):
+                send({"progress": [None, -1, "repair", False]})
+            try:
+                client = pk.Client()
+                client.set_interactive(False)
+                checked(client.repair_system(1 << pk.TransactionFlagEnum.ONLY_TRUSTED,
+                                             None, lambda *args: None, None))
+            except Exception as repair_error:
+                detail = _("PackageKit repair failed: %s") % repair_error
+                raise RuntimeError(f"{error}\n{detail}") from repair_error
+        raise
     finally:
         if cancel_source is not None:
             cancel_source.destroy()

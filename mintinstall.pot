@@ -1027,3 +1027,12 @@ msgstr ""
 #: usr/lib/linuxmint/mintinstall/mintinstall.py
 msgid "Updating"
 msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall.py
+msgid "Repairing packages"
+msgstr ""
+
+#: usr/lib/linuxmint/mintinstall/mintinstall-apt-worker.py
+#, python-format
+msgid "PackageKit repair failed: %s"
+msgstr ""
