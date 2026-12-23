@@ -165,7 +165,8 @@ def apt_preview(action, names):
             if pkg.essential or pkg.installed.priority == "required" or pkg.name in CRITICAL_PACKAGES:
                 raise RuntimeError(_("Removing this package could cause irreparable damage to your system."))
             kind = "to_remove"
-        elif pkg.marked_upgrade:
+        # python-apt can also set marked_upgrade for a fresh install.
+        elif pkg.is_installed and pkg.marked_upgrade:
             kind = "to_update"
         elif pkg.marked_downgrade:
             kind = "to_downgrade"

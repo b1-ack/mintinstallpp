@@ -121,6 +121,44 @@ class QueueWindowTests(unittest.TestCase):
                 self.assertEqual(self.app.confirm_changes.call_count, 3)
                 self.assertEqual(self.actions, [first, "install", "remove"])
 
+    @patch("apt.Cache")
+    def test_queued_install_confirms_only_once_for_same_dependencies(self, cache):
+        from operations import apt_preview
+
+        app = self.app
+        cache.return_value.required_download = 0
+        cache.return_value.__getitem__.return_value.is_installed = False
+        cache.return_value.get_changes.return_value = [
+            SimpleNamespace(shortname=name, is_installed=installed, marked_delete=False,
+                            marked_install=not installed, marked_upgrade=True,
+                            marked_downgrade=False, marked_reinstall=False)
+            for name, installed in [("second", False), ("dep", False), ("lib", True)]
+        ]
+        changes = [("to_install", "second"), ("to_install", "dep"), ("to_update", "lib")]
+        app.operations.add([self.info[0]], lambda job, done: None)
+        with patch.object(self.m, "apt_preview", apt_preview), \
+                patch("pk_transaction.transaction", return_value=(changes, False)):
+            self.click(self.info[1], "install")
+            self.wait_for(lambda: app.confirm_changes.called)
+            app.operations.head().finish()
+            self.wait_for(lambda: not app.operations.jobs)
+        app.confirm_changes.assert_called_once_with(changes)
+        self.assertEqual(self.actions, ["install"])
+
+    def test_queued_install_rechecks_new_dependencies(self):
+        app = self.app
+        app.operations.add([self.info[0]], lambda job, done: None)
+        app.confirm_changes.side_effect = [True, False]
+        changes = [("to_install", name) for name in ("second", "dep", "new-dep")]
+        with patch("pk_transaction.transaction", return_value=(changes, False)):
+            self.click(self.info[1], "install")
+            self.wait_for(lambda: app.confirm_changes.called)
+            app.operations.head().finish()
+            self.wait_for(lambda: not app.operations.jobs)
+        self.assertEqual(app.confirm_changes.call_count, 2)
+        app.confirm_changes.assert_called_with(changes)
+        self.worker.run.assert_not_called()
+
     def test_single_change_skips_confirmation(self):
         confirm = type(self.app).confirm_changes.__get__(self.app)
         with patch.object(self.m.dialogs, "ChangesConfirmDialog") as dialog:
