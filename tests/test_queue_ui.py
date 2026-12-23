@@ -4,6 +4,7 @@ import sys
 import time
 import tempfile
 import gettext
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -121,19 +122,27 @@ class QueueWindowTests(unittest.TestCase):
                 self.assertEqual(self.app.confirm_changes.call_count, 3)
                 self.assertEqual(self.actions, [first, "install", "remove"])
 
+    @patch("apt.cache.ProblemResolver")
     @patch("apt.Cache")
-    def test_queued_install_confirms_only_once_for_same_dependencies(self, cache):
+    def test_queued_install_confirms_only_once_for_same_dependencies(self, cache, resolver):
         from operations import apt_preview
 
         app = self.app
         cache.return_value.required_download = 0
         cache.return_value.__getitem__.return_value.is_installed = False
-        cache.return_value.get_changes.return_value = [
+        packages = [
             SimpleNamespace(shortname=name, is_installed=installed, marked_delete=False,
                             marked_install=not installed, marked_upgrade=True,
                             marked_downgrade=False, marked_reinstall=False)
             for name, installed in [("second", False), ("dep", False), ("lib", True)]
         ]
+        # APT 3 can initially mark only the target, without its Recommends.
+        cache.return_value.get_changes.return_value = packages[:1]
+
+        def resolve():
+            cache.return_value.get_changes.return_value = packages
+
+        resolver.return_value.resolve.side_effect = resolve
         changes = [("to_install", "second"), ("to_install", "dep"), ("to_update", "lib")]
         app.operations.add([self.info[0]], lambda job, done: None)
         with patch.object(self.m, "apt_preview", apt_preview), \
@@ -142,8 +151,49 @@ class QueueWindowTests(unittest.TestCase):
             self.wait_for(lambda: app.confirm_changes.called)
             app.operations.head().finish()
             self.wait_for(lambda: not app.operations.jobs)
+        resolver.return_value.protect.assert_called_once_with(cache.return_value["second"])
         app.confirm_changes.assert_called_once_with(changes)
         self.assertEqual(self.actions, ["install"])
+
+    @patch("apt_session.subprocess.Popen")
+    def test_cancel_download_keeps_apt_session_during_flatpak_install(self, spawn):
+        from apt_session import AptSession
+
+        app = self.app
+        code, discord = self.package("code"), self.package("discord")
+        flatpak = SimpleNamespace(pkg_hash="fp:flathub:com.discordapp.Discord",
+                                  name="com.discordapp.Discord", refid="app/com.discordapp.Discord/x86_64/stable")
+        cancelled = threading.Event()
+        process = spawn.return_value
+
+        def replies():
+            yield b'{"ready":true}'
+            yield b'{"progress":["code;1;amd64;repo",20,"download",true]}'
+            if not cancelled.wait(5):
+                raise RuntimeError("Expected download cancellation")
+            yield b'{"cancelled":true}'
+            yield b'{"done":true}'
+
+        process.stdout.readline.side_effect = replies()
+        process.stdin.write.side_effect = lambda data: cancelled.set() if data == b'"cancel"\n' else None
+        changes = [("to_install", "discord"), ("to_install", "dep")]
+        with patch("operations.AptSession", AptSession), \
+                patch("pk_transaction.transaction", return_value=(changes, False)):
+            app.operations.add([code], lambda job, done: app.run_apt_job(job, ["code;1;amd64;repo"], done, Mock()))
+            self.wait_for(lambda: app.operations.head().cancel)
+            self.click(discord, "install")
+            self.wait_for(lambda: app.operations.find(discord.pkg_hash).ready)
+            app.operations.add([flatpak], lambda job, done: None)
+            app.operations.head().request_cancel()
+            self.wait_for(lambda: app.operations.head() is None)
+            self.assertIs(app.operations.head(True).current, flatpak)
+            app.operations.head(True).finish()
+
+        spawn.assert_called_once()
+        app.confirm_changes.assert_called_once_with(changes)
+        self.assertTrue(cancelled.is_set())
+        self.assertIn(b"discord;", process.stdin.write.call_args.args[0])
+        self.m.dialogs.show_error.assert_not_called()
 
     def test_queued_install_rechecks_new_dependencies(self):
         app = self.app

@@ -145,6 +145,7 @@ def apt_preview(action, names):
             raise RuntimeError(deb._failure_string)
         changes.append(("to_install", deb.pkgname.split(":")[0]))
     else:
+        requested = []
         for name in names:
             pkg = cache[name]
             if action in ("remove", "deb-remove"):
@@ -153,8 +154,18 @@ def apt_preview(action, names):
             elif action == "update":
                 if pkg.is_upgradable:
                     pkg.mark_upgrade()
+                    requested.append(pkg)
             elif not pkg.is_installed:
                 pkg.mark_install()
+                requested.append(pkg)
+
+        # With APT's 3.0 solver, mark_install can leave Recommends unresolved
+        # when all hard dependencies are already satisfied.
+        if requested:
+            resolver = apt.cache.ProblemResolver(cache)
+            for pkg in requested:
+                resolver.protect(pkg)
+            resolver.resolve()
 
     if action in ("remove", "deb-remove"):
         for pkg in [item for item in cache if item.is_auto_removable and not item.marked_delete]:
